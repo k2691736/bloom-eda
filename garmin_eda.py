@@ -7,7 +7,7 @@ Run in the TRE: python3 garmin_eda.py [type ...]   (default: sleeps, dailies, hr
 """
 import os, re, sys, json, collections
 from datetime import date
-from common import ROOT, show, summ, header, mask, subdirs, load_json, records, shape, bad_files
+from common import ROOT, show, summ, header, mask, subdirs, load_json, records, bad_files
 
 BASE = os.path.join(ROOT, "Garmin")
 EPOCH = re.compile(r"_(\d{12,13})\.json$")
@@ -50,16 +50,6 @@ def load_type(p, t):
     return out
 
 
-def structure(t, people):
-    """Keys of the first files of this type (no values), to see the layout."""
-    seen = collections.Counter()
-    for p in people:
-        for _, fp in files_of(p, t)[:3]:
-            seen[shape(parse(fp))[:400]] += 1
-    for s, n in seen.most_common(4):
-        print("  layout (%s files): %s" % (show(n), s))
-
-
 def numeric_fields(r):
     for k, v in r.items():
         if isinstance(v, bool) or SKIP.search(k):
@@ -72,7 +62,6 @@ def numeric_fields(r):
 
 def explore(t, people):
     header("api/" + t)
-    structure(t, people)
     keys, n_rec, per_person, cover = collections.Counter(), 0, [], []
     nums = collections.defaultdict(lambda: collections.defaultdict(list))
     for p in people:

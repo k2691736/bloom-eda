@@ -1,13 +1,18 @@
 """Shared helpers for the BLOOM exploratory scripts.
 
-Every number printed is an aggregate. Counts under 5 print as "<5", and summaries
-of fewer than 5 values print only the (suppressed) count.
-Nothing is ever written under /dataset.
+All scripts only read the data and only print: no files are written anywhere.
+In results scripts, counts under 5 print as "<5" and summaries of fewer than 5 values
+print only the (suppressed) count.
 """
 import os, re, csv, json
+from datetime import datetime
 
 ROOT = os.environ.get("BLOOM_ROOT", "/dataset/BLOOM")
-WORK = os.path.expanduser(os.environ.get("BLOOM_WORK", "~/bloom_eda_work"))  # individual-level files: stay in the TRE
+BYOD = os.path.join(ROOT, "BLOOM_BYOD", "BLOOM")
+CSV_DIR = os.path.join(ROOT, "Survey", "_csv")
+STUDY = os.path.join(CSV_DIR, "study-data.csv")
+T1_PART = os.path.join(CSV_DIR, "T1 Survey Questionnaire.csv")
+T1_PARTNER = os.path.join(CSV_DIR, "T1 Survey Questionnaire - Partner.csv")
 MIN_N = 5
 bad_files = [0]
 
@@ -38,10 +43,16 @@ def header(title):
 def load_json(path):
     try:
         with open(path, encoding="utf-8") as f:
-            return json.load(f)
+            obj = json.load(f)
     except Exception:
         bad_files[0] += 1
         return None
+    if isinstance(obj, str):  # json saved as a json string
+        try:
+            obj = json.loads(obj)
+        except ValueError:
+            pass
+    return obj
 
 
 def records(obj):
@@ -59,10 +70,10 @@ def records(obj):
 
 
 def shape(obj):
-    """Structure of a parsed json file, keys only (no values)."""
+    """Structure of a parsed json file: key names only, no values, no counts."""
     if isinstance(obj, list):
         first = next((r for r in obj if isinstance(r, dict)), None)
-        return "list of %d; item keys: %s" % (len(obj), ", ".join(first.keys()) if first else type(obj[0]).__name__ if obj else "-")
+        return "list; item keys: " + (", ".join(first.keys()) if first else "(no dict items)")
     if isinstance(obj, dict):
         parts = []
         for k, v in obj.items():
@@ -70,7 +81,8 @@ def shape(obj):
                 inner = next((r for r in v if isinstance(r, dict)), None)
                 parts.append("%s[list of dicts: %s]" % (k, ", ".join(inner.keys())) if inner else "%s[list]" % k)
             elif isinstance(v, dict):
-                parts.append("%s{%s}" % (k, ", ".join(list(v.keys())[:15])))
+                ks = list(v.keys())
+                parts.append("%s{numeric keys}" % k if ks and all(str(x).lstrip("-").isdigit() for x in ks) else "%s{%s}" % (k, ", ".join(ks[:20])))
             else:
                 parts.append(k)
         return "dict: " + "; ".join(parts)
@@ -87,17 +99,50 @@ def missing(v):
 
 
 def mask(name):
-    """File name with digit runs hidden (user IDs, timestamps)."""
-    return re.sub(r"\d+", "#", name)
+    """Text with digit runs hidden (IDs, timestamps)."""
+    return re.sub(r"\d+", "#", str(name))
 
 
 def subdirs(path):
     return sorted(d for d in os.listdir(path) if os.path.isdir(os.path.join(path, d)))
 
 
-def safe_work_dir():
-    real = os.path.realpath(WORK)
-    if real.startswith(os.path.realpath(ROOT)) or real.startswith("/dataset"):
-        raise SystemExit("BLOOM_WORK must not be inside the dataset: " + real)
-    os.makedirs(real, exist_ok=True)
-    return real
+def day(s):
+    for f in ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y"):
+        try:
+            return datetime.strptime(str(s).strip()[:10], f).date()
+        except ValueError:
+            pass
+    return None
+
+
+def id_keys(s):  # two ways to compare IDs: letters+digits, digits only
+    s = str(s or "")
+    return re.sub(r"[^0-9A-Za-z]", "", s).upper(), re.sub(r"\D", "", s)
+
+
+def folder_index(folders):
+    return ({id_keys(p)[0]: p for p in folders}, {id_keys(p)[1]: p for p in folders if id_keys(p)[1]})
+
+
+def link_table(rows, index):
+    """Column whose values match the phone folder names. Returns (column, key type, {folder: row})."""
+    best = (0, None, None)
+    for c in (rows[0] if rows else []):
+        if "mrn" in c.lower():
+            continue
+        for k in (0, 1):
+            n = len({id_keys(r[c])[k] for r in rows} & index[k].keys())
+            if n > best[0]:
+                best = (n, c, k)
+    _, c, k = best
+    if not c:
+        return None, None, {}
+    return c, k, {index[k][id_keys(r[c])[k]]: r for r in rows if id_keys(r[c])[k] in index[k]}
+
+
+def date_col(rows):
+    """Date-like column with the most parseable dates."""
+    cands = [c for c in (rows[0] if rows else []) if re.search(r"date|completed|submitted|created|time", c, re.I)]
+    scored = sorted(((sum(day(r[c]) is not None for r in rows), c) for c in cands), reverse=True)
+    return scored[0][1] if scored and scored[0][0] else None

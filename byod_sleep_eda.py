@@ -8,17 +8,13 @@
   Three start dates are tried: T1 survey date, Participant Creation Date, first day of phone data.
   Participant vs partner comes from which T1 survey table the ID matches.
 
-Writes the night table to ~/bloom_eda_work/nights.csv (individual-level: stays in the TRE).
-Prints aggregates only. Run in the TRE: python3 byod_sleep_eda.py
+Prints aggregates only; writes nothing. Run in the TRE: python3 byod_sleep_eda.py
 """
-import os, re, csv, collections
+import os, collections
 from datetime import datetime, timedelta
-from common import ROOT, show, summ, header, mask, subdirs, load_json, read_csv, safe_work_dir, bad_files
+from common import (BYOD, STUDY, T1_PART, T1_PARTNER, show, summ, header, subdirs, load_json, read_csv,
+                    day, folder_index, link_table, date_col, bad_files)
 
-BYOD = os.path.join(ROOT, "BLOOM_BYOD", "BLOOM")
-STUDY = os.path.join(ROOT, "Survey", "_csv", "study-data.csv")
-T1_PART = os.path.join(ROOT, "Survey", "_csv", "T1 Survey Questionnaire.csv")
-T1_PARTNER = os.path.join(ROOT, "Survey", "_csv", "T1 Survey Questionnaire - Partner.csv")
 IOS = {1: "unspecified", 3: "light", 4: "deep", 5: "rem"}      # HealthKit: 0 in bed, 2 awake, 3 core
 ANDROID = {2: "unspecified", 4: "light", 5: "deep", 6: "rem"}  # Health Connect: 1 awake, 3 out of bed, 7 awake in bed
 GAP = timedelta(hours=1)
@@ -100,77 +96,21 @@ def sd(v):
     return (sum((x - m) ** 2 for x in v) / (len(v) - 1)) ** .5
 
 
-def day(s):
-    for f in ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y"):
-        try:
-            return datetime.strptime(str(s).strip()[:10], f).date()
-        except ValueError:
-            pass
-    return None
-
-
-def keys(s):  # two ways to compare IDs: letters+digits, digits only
-    s = str(s or "")
-    return re.sub(r"[^0-9A-Za-z]", "", s).upper(), re.sub(r"\D", "", s)
-
-
-def link(rows, label):
-    """Find the column whose values match the phone folder names. Prints column names and counts only."""
-    if not rows:
-        return None, None
-    best = (0, None, None)
-    for c in rows[0]:
-        if "mrn" in c.lower():
-            continue
-        vals = [keys(r[c]) for r in rows]
-        for k in (0, 1):
-            n = len({v[k] for v in vals if v[k]} & folder_keys[k].keys())
-            best = max(best, (n, c, k), key=lambda b: b[0])
-    n, c, k = best
-    print("  %s: best ID column %r (%s), folders matched: %s" % (label, c, "digits only" if k else "full", show(n)))
-    if not c:
-        return None, None
-    print("    ID patterns there:", ", ".join("%s (%s)" % (p, show(m)) for p, m in
-                                          collections.Counter(mask(r[c]) for r in rows).most_common(3)))
-    return c, k
-
-
-def date_col(rows, label):
-    """Date-like column with most parseable dates (name printed, values not)."""
-    if not rows:
-        return None
-    cands = [c for c in rows[0] if re.search(r"date|completed|submitted|created|time", c, re.I)]
-    scored = sorted(((sum(day(r[c]) is not None for r in rows), c) for c in cands), reverse=True)
-    print("  %s date columns (parseable): %s" % (label, ", ".join("%s %s" % (c, show(n)) for n, c in scored)))
-    return scored[0][1] if scored and scored[0][0] else None
-
-
-folders = subdirs(BYOD)
-folder_keys = ({keys(p)[0]: p for p in folders}, {keys(p)[1]: p for p in folders if keys(p)[1]})
-header("Linking phone folders to survey tables")
-print("  folder ID patterns:", ", ".join("%s (%s)" % (p, show(m)) for p, m in collections.Counter(mask(p) for p in folders).most_common(3)))
 start, group = collections.defaultdict(dict), {}
-for fname, label, who in ((STUDY, "study-data.csv", None),
-                          (T1_PART, "T1 participants", "participant"), (T1_PARTNER, "T1 partners", "partner")):
+index = folder_index(subdirs(BYOD))
+for fname, who in ((STUDY, None), (T1_PART, "participant"), (T1_PARTNER, "partner")):
     try:
         rows = read_csv(fname)
     except (PermissionError, FileNotFoundError):
-        print("  %s not readable" % label)
         continue
-    c, k = link(rows, label)
-    dc = date_col(rows, label) if who else ("Participant Creation Date" if rows and "Participant Creation Date" in rows[0] else None)
-    if not c:
-        continue
-    for r in rows:
-        p = folder_keys[k].get(keys(r[c])[k])
-        if not p:
-            continue
+    _, _, linked = link_table(rows, index)
+    dc = date_col(rows) if who else "Participant Creation Date"
+    for p, r in linked.items():
         if who:
             group[p] = who
-            if dc:
-                start["T1 survey date"][p] = day(r[dc])
-        elif dc:
-            start["creation date"][p] = day(r[dc])
+            start["T1 survey date"][p] = day(r.get(dc)) if dc else None
+        else:
+            start["creation date"][p] = day(r.get(dc))
 
 all_rows, people = [], []
 n_people = 0
@@ -196,14 +136,6 @@ for p in subdirs(BYOD):
     all_rows += rows
     people.append({"person": p, "source": source, "rows": rows, "group": group.get(p, "no T1 survey match"),
                    "starts": {"T1 survey date": start["T1 survey date"].get(p), "creation date": start["creation date"].get(p), "first phone data day": first_day}})
-
-out = os.path.join(safe_work_dir(), "nights.csv")
-cols = ["person", "source", "night", "tst_h", "onset_h", "mid_h", "wake_h", "waso_h", "staged", "light_h", "deep_h", "rem_h"]
-with open(out, "w", newline="") as f:
-    w = csv.DictWriter(f, fieldnames=cols)
-    w.writeheader()
-    for r in all_rows:
-        w.writerow({k: round(v, 3) if isinstance(v, float) else v for k, v in r.items()})
 
 header("Phone sleep: coverage")
 print("people with phone data:", show(n_people), "| with any sleep file:", show(len(people)))
@@ -243,5 +175,4 @@ for start_name in ("T1 survey date", "creation date", "first phone data day"):
         print("    regularity, SD of midpoint across nights (h): %s" % summ([sd([r["mid_h"] for r in w]) for _, w in ks], 2))
         print("    share of nights staged (%%): %s" % summ([100 * sum(r["staged"] for r in w) / len(w) for _, w in ks], 0))
 
-print("\nnight table (individual-level, keep in the TRE):", out)
 print("files that could not be read:", bad_files[0], "| records skipped:", bad_records[0])
