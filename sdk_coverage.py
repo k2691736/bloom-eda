@@ -7,9 +7,9 @@ Aggregates only; counts under 5 print as "<5". Times are as stored (probably UTC
 
 Run in the TRE: python3 sdk_coverage.py
 """
-import os, re, collections
+import os, re, json, collections
 from datetime import datetime, timezone
-from common import ROOT, show, summ, header, subdirs, load_json, bad_files
+from common import ROOT, show, summ, header, mask, subdirs, load_json, shape, bad_files
 
 BASE = os.path.join(ROOT, "Garmin")
 TIME_KEYS = ("timestamp", "startTimestamp", "time", "startTime", "startTimeInSeconds")
@@ -20,10 +20,27 @@ def to_dt(v):
     try:
         if isinstance(v, (int, float)) or (isinstance(v, str) and v.isdigit()):
             v = float(v)
-            return datetime.fromtimestamp(v / 1000 if v > 1e11 else v, tz=timezone.utc)
-        return datetime.fromisoformat(str(v).replace("Z", "+00:00")[:25])
+            for limit, div in ((1e17, 1e9), (1e14, 1e6), (1e11, 1e3)):  # ns, us, ms
+                if v > limit:
+                    v /= div
+                    break
+            return datetime.fromtimestamp(v, tz=timezone.utc)
+        try:
+            return datetime.fromisoformat(str(v).replace("Z", "+00:00")[:25])
+        except ValueError:
+            return datetime.fromisoformat(str(v)[:19])  # drop long fractions and zone
     except (ValueError, OSError, OverflowError):
         return None
+
+
+def unwrap(v):
+    """Inner json that was saved as text."""
+    if isinstance(v, str) and v[:1] in "[{":
+        try:
+            return json.loads(v)
+        except ValueError:
+            pass
+    return v
 
 
 def series(obj, label):
@@ -31,7 +48,7 @@ def series(obj, label):
     if isinstance(obj, dict):
         name = obj.get("biomarker") if isinstance(obj.get("biomarker"), str) else label
         for k, v in obj.items():
-            yield from series(v, name if k in ("records", "data") else k)
+            yield from series(unwrap(v), name if k in ("records", "data", "garmin") else k)
     elif isinstance(obj, list) and obj and isinstance(obj[0], dict):
         tk = next((k for k in TIME_KEYS if k in obj[0]), None)
         if tk:
@@ -45,6 +62,8 @@ per = collections.defaultdict(lambda: collections.defaultdict(lambda: collection
 gaps = collections.defaultdict(list)    # signal -> per-file median gap (s)
 layout = collections.defaultdict(set)   # signal -> record keys
 months = collections.defaultdict(set)
+bad_time = collections.defaultdict(collections.Counter)  # signal -> masked format of unparseable times
+inner = collections.Counter()           # layout of data.garmin in top-level files
 
 people = subdirs(BASE)
 for p in people:
@@ -57,9 +76,20 @@ for p in people:
                 continue
             m = SIGNAL_FROM_NAME.search(f)
             default = m.group(1) if m and not m.group(1).isdigit() else "(unnamed)"
-            for sig, tk, recs in series(load_json(os.path.join(root, f)), default):
+            obj = load_json(os.path.join(root, f))
+            if isinstance(obj, dict) and isinstance(obj.get("data"), dict) and "garmin" in obj["data"]:
+                g = obj["data"]["garmin"]
+                inner[(type(g).__name__, shape(unwrap(g))[:300])] += 1
+            for sig, tk, recs in series(obj, default):
                 layout[sig].update(recs[0].keys())
-                ts = sorted(t for t in (to_dt(r.get(tk)) for r in recs) if t)
+                ts = []
+                for r in recs:
+                    t = to_dt(r.get(tk))
+                    if t:
+                        ts.append(t)
+                    else:
+                        bad_time[sig][mask(r.get(tk))[:40]] += 1
+                ts.sort()
                 for t in ts:
                     per[sig][p][t.date()].add(t.hour)
                     months[sig].add(t.strftime("%Y-%m"))
@@ -68,6 +98,11 @@ for p in people:
                     gaps[sig].append(diffs[len(diffs) // 2])
 
 header("Garmin SDK coverage (people with garmin/ folder: %s)" % show(sum(os.path.isdir(os.path.join(BASE, p, "garmin")) for p in people)))
+print("layout of data.garmin in top-level files (stored type | keys):")
+for (typ, lay), n in inner.most_common(5):
+    print("  %s | %s (%s files)" % (typ, lay, show(n)))
+for sig, c in bad_time.items():
+    print("unparseable times in [%s]: %s" % (sig, ", ".join("%s (%s)" % (k, show(v)) for k, v in c.most_common(3))))
 if not per:
     print("no timed records found")
 for sig in sorted(per, key=lambda s: -len(per[s])):
