@@ -74,7 +74,7 @@ for f in sorted(os.listdir(D)):
     for c in (PHQ2[who], PHQ8):
         if c in cols:
             vals = collections.Counter(str(r[c]).strip() for r in rows if not missing(r[c]))
-            print("  %s values: %s" % (c, ", ".join("%s: %s" % (k, show(v)) for k, v in sorted(vals.items()))))
+            print("  %s values: %s" % (c, ", ".join("%s: %s" % (k, show(v)) for k, v in sorted(vals.items(), key=lambda kv: (len(kv[0]), kv[0])))))
     if PHQ2[who] in cols:
         n3 = sum(1 for r in rows if not missing(r[PHQ2[who]]) and float(r[PHQ2[who]]) >= 3)
         print("  %s >= 3 (PHQ-8 triggered): %s" % (PHQ2[who], show(n3)))

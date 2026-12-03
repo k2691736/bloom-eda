@@ -5,17 +5,20 @@
 - An episode belongs to the night of date D if its midpoint is between D 18:00 and D+1 18:00.
   The longest episode of a night is the main sleep; naps are left out.
 - Valid night: 3 to 16 h asleep. Window: 14 days from a start date, 5+ valid nights.
-  Two start dates are tried: Participant Creation Date, and first day of phone data.
+  Three start dates are tried: T1 survey date, Participant Creation Date, first day of phone data.
+  Participant vs partner comes from which T1 survey table the ID matches.
 
 Writes the night table to ~/bloom_eda_work/nights.csv (individual-level: stays in the TRE).
 Prints aggregates only. Run in the TRE: python3 byod_sleep_eda.py
 """
-import os, csv, collections
+import os, re, csv, collections
 from datetime import datetime, timedelta
-from common import ROOT, show, summ, header, subdirs, load_json, read_csv, safe_work_dir, bad_files
+from common import ROOT, show, summ, header, mask, subdirs, load_json, read_csv, safe_work_dir, bad_files
 
 BYOD = os.path.join(ROOT, "BLOOM_BYOD", "BLOOM")
 STUDY = os.path.join(ROOT, "Survey", "_csv", "study-data.csv")
+T1_PART = os.path.join(ROOT, "Survey", "_csv", "T1 Survey Questionnaire.csv")
+T1_PARTNER = os.path.join(ROOT, "Survey", "_csv", "T1 Survey Questionnaire - Partner.csv")
 IOS = {1: "unspecified", 3: "light", 4: "deep", 5: "rem"}      # HealthKit: 0 in bed, 2 awake, 3 core
 ANDROID = {2: "unspecified", 4: "light", 5: "deep", 6: "rem"}  # Health Connect: 1 awake, 3 out of bed, 7 awake in bed
 GAP = timedelta(hours=1)
@@ -106,15 +109,68 @@ def day(s):
     return None
 
 
-# study-data: creation date and protocol (participant / partner split)
-created, protocol = {}, {}
-try:
-    for row in read_csv(STUDY):
-        pid = (row.get("Participant Id") or "").strip()
-        created[pid] = day(row.get("Participant Creation Date") or "")
-        protocol[pid] = (row.get("Protocol") or "").strip() or "(blank)"
-except (PermissionError, FileNotFoundError):
-    print("study-data.csv not readable: creation-date window skipped")
+def keys(s):  # two ways to compare IDs: letters+digits, digits only
+    s = str(s or "")
+    return re.sub(r"[^0-9A-Za-z]", "", s).upper(), re.sub(r"\D", "", s)
+
+
+def link(rows, label):
+    """Find the column whose values match the phone folder names. Prints column names and counts only."""
+    if not rows:
+        return None, None
+    best = (0, None, None)
+    for c in rows[0]:
+        if "mrn" in c.lower():
+            continue
+        vals = [keys(r[c]) for r in rows]
+        for k in (0, 1):
+            n = len({v[k] for v in vals if v[k]} & folder_keys[k].keys())
+            best = max(best, (n, c, k), key=lambda b: b[0])
+    n, c, k = best
+    print("  %s: best ID column %r (%s), folders matched: %s" % (label, c, "digits only" if k else "full", show(n)))
+    if not c:
+        return None, None
+    print("    ID patterns there:", ", ".join("%s (%s)" % (p, show(m)) for p, m in
+                                          collections.Counter(mask(r[c]) for r in rows).most_common(3)))
+    return c, k
+
+
+def date_col(rows, label):
+    """Date-like column with most parseable dates (name printed, values not)."""
+    if not rows:
+        return None
+    cands = [c for c in rows[0] if re.search(r"date|completed|submitted|created|time", c, re.I)]
+    scored = sorted(((sum(day(r[c]) is not None for r in rows), c) for c in cands), reverse=True)
+    print("  %s date columns (parseable): %s" % (label, ", ".join("%s %s" % (c, show(n)) for n, c in scored)))
+    return scored[0][1] if scored and scored[0][0] else None
+
+
+folders = subdirs(BYOD)
+folder_keys = ({keys(p)[0]: p for p in folders}, {keys(p)[1]: p for p in folders if keys(p)[1]})
+header("Linking phone folders to survey tables")
+print("  folder ID patterns:", ", ".join("%s (%s)" % (p, show(m)) for p, m in collections.Counter(mask(p) for p in folders).most_common(3)))
+start, group = collections.defaultdict(dict), {}
+for fname, label, who in ((STUDY, "study-data.csv", None),
+                          (T1_PART, "T1 participants", "participant"), (T1_PARTNER, "T1 partners", "partner")):
+    try:
+        rows = read_csv(fname)
+    except (PermissionError, FileNotFoundError):
+        print("  %s not readable" % label)
+        continue
+    c, k = link(rows, label)
+    dc = date_col(rows, label) if who else ("Participant Creation Date" if rows and "Participant Creation Date" in rows[0] else None)
+    if not c:
+        continue
+    for r in rows:
+        p = folder_keys[k].get(keys(r[c])[k])
+        if not p:
+            continue
+        if who:
+            group[p] = who
+            if dc:
+                start["T1 survey date"][p] = day(r[dc])
+        elif dc:
+            start["creation date"][p] = day(r[dc])
 
 all_rows, people = [], []
 n_people = 0
@@ -138,8 +194,8 @@ for p in subdirs(BYOD):
     for r in rows:
         r.update(person=p, source=source)
     all_rows += rows
-    people.append({"person": p, "source": source, "rows": rows, "group": protocol.get(p, "(not in study-data)"),
-                   "starts": {"creation date": created.get(p), "first phone data day": first_day}})
+    people.append({"person": p, "source": source, "rows": rows, "group": group.get(p, "no T1 survey match"),
+                   "starts": {"T1 survey date": start["T1 survey date"].get(p), "creation date": start["creation date"].get(p), "first phone data day": first_day}})
 
 out = os.path.join(safe_work_dir(), "nights.csv")
 cols = ["person", "source", "night", "tst_h", "onset_h", "mid_h", "wake_h", "waso_h", "staged", "light_h", "deep_h", "rem_h"]
@@ -152,7 +208,7 @@ with open(out, "w", newline="") as f:
 header("Phone sleep: coverage")
 print("people with phone data:", show(n_people), "| with any sleep file:", show(len(people)))
 print("by source:", ", ".join("%s %s" % (k, show(v)) for k, v in collections.Counter(x["source"] for x in people).items()))
-print("by Protocol (study-data):", ", ".join("%s %s" % (k, show(v)) for k, v in collections.Counter(x["group"] for x in people).items()))
+print("by T1 survey match:", ", ".join("%s %s" % (k, show(v)) for k, v in collections.Counter(x["group"] for x in people).items()))
 valid = [r for r in all_rows if MIN_H <= r["tst_h"] <= MAX_H]
 print("nights:", show(len(all_rows)), "| valid (%d-%d h):" % (MIN_H, MAX_H), show(len(valid)),
       "| staged (deep or REM present):", show(sum(r["staged"] for r in valid)))
@@ -161,7 +217,7 @@ print("valid nights per person (all time):", summ([sum(MIN_H <= r["tst_h"] <= MA
 METRICS = [("tst_h", "sleep duration, h"), ("mid_h", "midpoint, h after midnight of night date (27 = 3am)"),
            ("onset_h", "onset, same scale (23 = 11pm)"), ("wake_h", "wake, same scale"), ("waso_h", "awake within main sleep, h")]
 
-for start_name in ("creation date", "first phone data day"):
+for start_name in ("T1 survey date", "creation date", "first phone data day"):
     header("Window: %d days from %s" % (WINDOW, start_name))
     bins, keep = collections.Counter(), []
     for x in people:

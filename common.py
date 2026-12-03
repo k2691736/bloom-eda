@@ -54,7 +54,27 @@ def records(obj):
         for v in obj.values():
             if isinstance(v, list) and v and all(isinstance(r, dict) for r in v):
                 return v
+        return [obj]
     return []
+
+
+def shape(obj):
+    """Structure of a parsed json file, keys only (no values)."""
+    if isinstance(obj, list):
+        first = next((r for r in obj if isinstance(r, dict)), None)
+        return "list of %d; item keys: %s" % (len(obj), ", ".join(first.keys()) if first else type(obj[0]).__name__ if obj else "-")
+    if isinstance(obj, dict):
+        parts = []
+        for k, v in obj.items():
+            if isinstance(v, list):
+                inner = next((r for r in v if isinstance(r, dict)), None)
+                parts.append("%s[list of dicts: %s]" % (k, ", ".join(inner.keys())) if inner else "%s[list]" % k)
+            elif isinstance(v, dict):
+                parts.append("%s{%s}" % (k, ", ".join(list(v.keys())[:15])))
+            else:
+                parts.append(k)
+        return "dict: " + "; ".join(parts)
+    return type(obj).__name__
 
 
 def read_csv(path):
