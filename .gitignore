@@ -1,0 +1,10 @@
+# Code only. No data, no outputs.
+*.csv
+*.json
+*.txt
+*.xlsx
+out*/
+bloom_eda_work/
+__pycache__/
+.venv/
+.DS_Store
