@@ -163,6 +163,10 @@ for start_name in ("T1 survey date", "creation date", "first phone data day"):
             keep.append((x, w))
     print("valid nights in window:", ", ".join("%s: %s" % (k, show(bins[k])) for k in ("0", "1-4", "5-9", "10-14", "no start date") if bins[k]))
     print("people with %d+ valid nights: %s" % (MIN_NIGHTS, show(len(keep))))
+    print("valid nights in window, those people: %s (participants %s, partners %s)" % (
+        show(sum(len(w) for _, w in keep)),
+        show(sum(len(w) for x, w in keep if x["group"] == "participant")),
+        show(sum(len(w) for x, w in keep if x["group"] == "partner"))))
     groups = [("all", keep)] + [(g, [k for k in keep if k[0]["group"] == g]) for g in sorted({k[0]["group"] for k in keep})] \
         + [(s, [k for k in keep if k[0]["source"] == s]) for s in ("iPhone", "Android")]
     for g, ks in groups:
