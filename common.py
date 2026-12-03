@@ -142,7 +142,9 @@ def link_table(rows, index):
 
 
 def date_col(rows):
-    """Date-like column with the most parseable dates."""
+    """Survey completion date if present, else the date-like column with the most parseable dates."""
+    if rows and "Completed At" in rows[0]:
+        return "Completed At"
     cands = [c for c in (rows[0] if rows else []) if re.search(r"date|completed|submitted|created|time", c, re.I)]
     scored = sorted(((sum(day(r[c]) is not None for r in rows), c) for c in cands), reverse=True)
     return scored[0][1] if scored and scored[0][0] else None
