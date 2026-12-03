@@ -1,8 +1,8 @@
 """Shared helpers for the BLOOM exploratory scripts.
 
 All scripts only read the data and only print: no files are written anywhere.
-In results scripts, counts under 5 print as "<5" and summaries of fewer than 5 values
-print only the (suppressed) count.
+In results scripts, counts under 5 print as "<5", and medians/IQRs are only printed for
+groups of 10 or more (an IQR over 5-9 people sits close to individual values).
 """
 import os, re, csv, json
 from datetime import datetime
@@ -13,7 +13,8 @@ CSV_DIR = os.path.join(ROOT, "Survey", "_csv")
 STUDY = os.path.join(CSV_DIR, "study-data.csv")
 T1_PART = os.path.join(CSV_DIR, "T1 Survey Questionnaire.csv")
 T1_PARTNER = os.path.join(CSV_DIR, "T1 Survey Questionnaire - Partner.csv")
-MIN_N = 5
+MIN_N = 5        # counts under this print as "<5"
+MIN_SUMMARY = 10 # medians and IQRs only for groups this size or larger
 bad_files = [0]
 
 
@@ -30,8 +31,8 @@ def pct(s, p):  # s sorted
 
 def summ(vals, nd=1):
     vals = sorted(v for v in vals if isinstance(v, (int, float)) and not isinstance(v, bool))
-    if len(vals) < MIN_N:
-        return "n " + show(len(vals))
+    if len(vals) < MIN_SUMMARY:
+        return "n " + show(len(vals)) + (" (summary needs 10+)" if len(vals) >= MIN_N else "")
     return "n %d, median %.*f (IQR %.*f to %.*f)" % (
         len(vals), nd, pct(vals, .5), nd, pct(vals, .25), nd, pct(vals, .75))
 
