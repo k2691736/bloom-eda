@@ -64,6 +64,7 @@ layout = collections.defaultdict(set)   # signal -> record keys
 months = collections.defaultdict(set)
 bad_time = collections.defaultdict(collections.Counter)  # signal -> masked format of unparseable times
 inner = collections.Counter()           # layout of data.garmin in top-level files
+sig_info = collections.defaultdict(collections.Counter)  # signal under data.garmin.data -> "type | empty | item keys"
 
 people = subdirs(BASE)
 for p in people:
@@ -80,6 +81,19 @@ for p in people:
             if isinstance(obj, dict) and isinstance(obj.get("data"), dict) and "garmin" in obj["data"]:
                 g = obj["data"]["garmin"]
                 inner[(type(g).__name__, shape(unwrap(g))[:300])] += 1
+                gd = unwrap(g)
+                gd = unwrap(gd.get("data")) if isinstance(gd, dict) and "data" in gd else gd
+                for k, v in (gd.items() if isinstance(gd, dict) else []):
+                    v = unwrap(v)
+                    if isinstance(v, list):
+                        first = v[0] if v else None
+                        desc = "list | %s | %s" % ("empty" if not v else "filled",
+                               ", ".join(first.keys()) if isinstance(first, dict) else type(first).__name__)
+                    elif isinstance(v, dict):
+                        desc = "dict | %s | %s" % ("empty" if not v else "filled", shape(v)[:150])
+                    else:
+                        desc = "%s | - | -" % type(v).__name__
+                    sig_info[k][desc[:220]] += 1
             for sig, tk, recs in series(obj, default):
                 layout[sig].update(recs[0].keys())
                 ts = []
@@ -101,6 +115,10 @@ header("Garmin SDK coverage (people with garmin/ folder: %s)" % show(sum(os.path
 print("layout of data.garmin in top-level files (stored type | keys):")
 for (typ, lay), n in inner.most_common(5):
     print("  %s | %s (%s files)" % (typ, lay, show(n)))
+print("signals inside data.garmin.data (type | empty or filled | item keys) and file counts:")
+for k in sorted(sig_info):
+    for desc, n in sig_info[k].most_common(3):
+        print("  %s: %s (%s files)" % (k, desc, show(n)))
 for sig, c in bad_time.items():
     print("unparseable times in [%s]: %s" % (sig, ", ".join("%s (%s)" % (k, show(v)) for k, v in c.most_common(3))))
 if not per:
