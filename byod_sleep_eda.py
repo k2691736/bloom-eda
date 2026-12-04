@@ -149,19 +149,23 @@ print("valid nights per person (all time):", summ([sum(MIN_H <= r["tst_h"] <= MA
 METRICS = [("tst_h", "sleep duration, h"), ("mid_h", "midpoint, h after midnight of night date (27 = 3am)"),
            ("onset_h", "onset, same scale (23 = 11pm)"), ("wake_h", "wake, same scale"), ("waso_h", "awake within main sleep, h")]
 
-for start_name in ("T1 survey date", "creation date", "first phone data day"):
-    header("Window: %d days from %s" % (WINDOW, start_name))
+# (start date, days shifted from it): -WINDOW = the 14 days before the start date
+for start_name, shift in (("T1 survey date", 0), ("T1 survey date", -WINDOW), ("creation date", 0), ("first phone data day", 0)):
+    header("Window: %d days %s %s" % (WINDOW, "before" if shift < 0 else "from", start_name))
     bins, keep = collections.Counter(), []
     for x in people:
         s = x["starts"][start_name]
         if not s:
             bins["no start date"] += 1
             continue
+        s += timedelta(days=shift)
         w = [r for r in x["rows"] if s <= r["night"] < s + timedelta(days=WINDOW) and MIN_H <= r["tst_h"] <= MAX_H]
-        bins["0" if not w else "1-4" if len(w) < MIN_NIGHTS else "5-9" if len(w) < 10 else "10-14"] += 1
+        bins["0" if not w else str(len(w)) if len(w) < MIN_NIGHTS else "5-9" if len(w) < 10 else "10-14"] += 1
         if len(w) >= MIN_NIGHTS:
             keep.append((x, w))
-    print("valid nights in window:", ", ".join("%s: %s" % (k, show(bins[k])) for k in ("0", "1-4", "5-9", "10-14", "no start date") if bins[k]))
+    print("valid nights in window:", ", ".join("%s: %s" % (k, show(bins[k])) for k in ("0", "1", "2", "3", "4", "5-9", "10-14", "no start date") if bins[k]))
+    print("  1-4 combined: %s | 3-4 combined (added if minimum were 3): %s" % (
+        show(sum(bins[k] for k in "1234")), show(bins["3"] + bins["4"])))
     print("people with %d+ valid nights: %s" % (MIN_NIGHTS, show(len(keep))))
     print("valid nights in window, those people: %s (participants %s, partners %s)" % (
         show(sum(len(w) for _, w in keep)),
