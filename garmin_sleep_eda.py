@@ -4,14 +4,16 @@
 - Asleep = deep + light + REM if present, else duration minus awake. Times are local (start + offset).
 - Night date D = midpoint between D 18:00 and D+1 18:00. Valid night: 3 to 16 h asleep.
 - Window: 14 days from the T1 survey date (and the 14 days before it), 5+ valid nights.
-- T1 dates, participant/partner and phone sleep come from byod_sleep_eda (its printout is hidden).
+- T1 dates and participant/partner: Garmin folder names linked to the T1 survey tables.
+- Phone sleep comes from byod_sleep_eda (its printout is hidden).
 - Overlap: Garmin people also in the phone sample, and nights present in both sources.
 
 Prints aggregates only; writes nothing. Run in the TRE: python3 garmin_sleep_eda.py
 """
 import os, io, json, collections, contextlib
 from datetime import datetime, timedelta
-from common import ROOT, BYOD, MIN_SUMMARY, show, summ, header, subdirs, load_json
+from common import (ROOT, BYOD, T1_PART, T1_PARTNER, MIN_SUMMARY, show, summ, header, subdirs, load_json, read_csv,
+                    day, folder_index, link_table, date_col)
 
 with contextlib.redirect_stdout(io.StringIO()):  # reuse phone nights and T1 dates without reprinting them
     import byod_sleep_eda as phone
@@ -88,7 +90,16 @@ def window(rows, s):
     return [r for r in rows if s <= r["night"] < s + timedelta(days=WINDOW) and MIN_H <= r["tst_h"] <= MAX_H]
 
 
-t1 = phone.start["T1 survey date"]
+garmin_ids = subdirs(BASE) if os.path.isdir(BASE) else []
+t1, group, index = {}, {}, folder_index(garmin_ids)
+for fname, who in ((T1_PART, "participant"), (T1_PARTNER, "partner")):
+    try:
+        rows = read_csv(fname)
+    except (PermissionError, FileNotFoundError):
+        continue
+    dc = date_col(rows)
+    for p, r in link_table(rows, index)[2].items():
+        group[p], t1[p] = who, day(r.get(dc)) if dc else None
 phone_rows = {x["person"]: x["rows"] for x in phone.people}
 phone_keep = set()
 for x in phone.people:
@@ -97,10 +108,10 @@ for x in phone.people:
         phone_keep.add(x["person"])
 
 people = []
-for p in subdirs(BASE) if os.path.isdir(BASE) else []:
+for p in garmin_ids:
     rows = garmin_nights(p)
     if rows:
-        people.append({"person": p, "rows": rows, "group": phone.group.get(p, "no T1 survey match")})
+        people.append({"person": p, "rows": rows, "group": group.get(p, "no T1 survey match")})
 
 header("Garmin API sleep: coverage")
 print("people with api/sleeps nights:", show(len(people)))
@@ -144,8 +155,8 @@ for label, shift in (("from", 0), ("before", -WINDOW)):
         print("  phone minus Garmin sleep, per shared night (h): %s" % summ([ph["tst_h"] - g["tst_h"] for _, g, ph in shared], 2))
     both = phone_keep | ids
     print("people with 5+ nights from phone or Garmin: %s (participants %s, partners %s)" % (
-        show(len(both)), show(sum(phone.group.get(p) == "participant" for p in both)),
-        show(sum(phone.group.get(p) == "partner" for p in both))))
+        show(len(both)), show(sum((phone.group.get(p) or group.get(p)) == "participant" for p in both)),
+        show(sum((phone.group.get(p) or group.get(p)) == "partner" for p in both))))
 
     print("\n  Garmin 5+ people, person means:")
     for m, lab in (("tst_h", "sleep duration, h"), ("mid_h", "midpoint, h after midnight of night date"),
