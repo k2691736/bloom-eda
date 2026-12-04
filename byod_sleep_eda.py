@@ -47,6 +47,25 @@ def intervals(path):
     return [i for i in out if i[1] > i[0]]
 
 
+def source_kind(r):
+    """Category of the app/device that wrote a record (names can be personal, so never printed)."""
+    t = " ".join(str(r.get(k) or "") for k in ("source_type", "sourceName", "source")).lower()
+    return "watch" if "watch" in t else "phone" if "phone" in t else "other app" if t.strip() else "not given"
+
+
+def inbed_intervals(path, kinds):
+    """iPhone 'in bed' records (HealthKit value 0). kinds: Counter of where they came from."""
+    out = []
+    for r in (load_json(path) or {}).get("records", []):
+        try:
+            if "value" in r and int(r["value"]) == 0:
+                kinds[source_kind(r)] += 1
+                out.append((ts(r["startDate"]), ts(r["endDate"]), "unspecified"))
+        except (KeyError, ValueError, TypeError):
+            bad_records[0] += 1
+    return [i for i in out if i[1] > i[0]]
+
+
 def union_hours(ivs):
     tot, cur_s, cur_e = 0.0, None, None
     for s, e in sorted(ivs):
@@ -113,22 +132,27 @@ for fname, who in ((STUDY, None), (T1_PART, "participant"), (T1_PARTNER, "partne
             start["creation date"][p] = day(r.get(dc))
 
 all_rows, people = [], []
+inbed, bed_sources = {}, collections.Counter()  # person: (in-bed nights, has asleep nights)
 n_people = 0
 for p in subdirs(BYOD):
     days = subdirs(os.path.join(BYOD, p))
     if not days:
         continue
     n_people += 1
-    ivs, kinds = [], set()
+    ivs, kinds, bed = [], set(), []
     for d in days:
         for k in ("SleepAnalysis", "SleepSession"):
             fp = os.path.join(BYOD, p, d, k + ".json")
             if os.path.exists(fp):
                 kinds.add(k)
                 ivs += intervals(fp)
+                if k == "SleepAnalysis":
+                    bed += inbed_intervals(fp, bed_sources)
     if not kinds:
         continue
     rows = nights_for(ivs)
+    if bed:
+        inbed[p] = (nights_for(bed), bool(rows))
     source = "iPhone" if kinds == {"SleepAnalysis"} else "Android" if kinds == {"SleepSession"} else "both"
     first_day = datetime.strptime(days[0][:10], "%Y_%m_%d").date()
     for r in rows:
@@ -182,5 +206,23 @@ for start_name, shift in (("T1 survey date", 0), ("T1 survey date", -WINDOW), ("
         print("    regularity, SD of duration across nights (h): %s" % summ([sd([r["tst_h"] for r in w]) for _, w in ks], 2))
         print("    regularity, SD of midpoint across nights (h): %s" % summ([sd([r["mid_h"] for r in w]) for _, w in ks], 2))
         print("    share of nights staged (%%): %s" % summ([100 * sum(r["staged"] for r in w) / len(w) for _, w in ks], 0))
+
+header("Phone 'in bed' records (iPhone, value 0): not sleep, time in bed")
+only = {p: v[0] for p, v in inbed.items() if not v[1]}
+print("people with in-bed records: %s | of those, no asleep records (in-bed only): %s" % (show(len(inbed)), show(len(only))))
+print("in-bed records by source: %s" % ", ".join("%s %s" % (k, show(v)) for k, v in bed_sources.most_common()))
+t1 = start["T1 survey date"]
+keep = []
+for p, rows in only.items():
+    w = [r for r in rows if t1.get(p) and t1[p] <= r["night"] < t1[p] + timedelta(days=WINDOW) and MIN_H <= r["tst_h"] <= MAX_H]
+    if len(w) >= MIN_NIGHTS:
+        keep.append((p, w))
+print("in-bed only, %d+ nights (3-16 h in bed) in the %d days after T1: %s (participants %s, partners %s)" % (
+    MIN_NIGHTS, WINDOW, show(len(keep)), show(sum(group.get(p) == "participant" for p, _ in keep)),
+    show(sum(group.get(p) == "partner" for p, _ in keep))))
+# a fixed bedtime schedule writes the same times every night: near-zero spread means schedule, not behaviour
+print("  of those, bedtime SD under 5 min (looks like a fixed schedule): %s" % show(sum(sd([r["onset_h"] for r in w]) < 5 / 60 for _, w in keep)))
+print("  SD of in-bed start across nights (h): %s" % summ([sd([r["onset_h"] for r in w]) for _, w in keep], 2))
+print("  mean time in bed (h): %s" % summ([sum(r["tst_h"] for r in w) / len(w) for _, w in keep], 2))
 
 print("files that could not be read:", bad_files[0], "| records skipped:", bad_records[0])
