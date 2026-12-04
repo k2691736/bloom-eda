@@ -51,7 +51,8 @@ def night_of(r):
     mid = start + timedelta(hours=span / 2)
     night = (mid - timedelta(hours=18)).date()
     return {"night": night, "tst_h": tst, "onset_h": phone.clock(start, night), "mid_h": phone.clock(mid, night),
-            "wake_h": phone.clock(start + timedelta(hours=span), night)}
+            "wake_h": phone.clock(start + timedelta(hours=span), night),
+            "staged": int(g("deepSleepDurationInSeconds") + g("remSleepInSeconds") > 0)}
 
 
 def garmin_nights(p):
@@ -117,7 +118,8 @@ header("Garmin API sleep: coverage")
 print("people with api/sleeps nights:", show(len(people)))
 print("summary fields seen:", ", ".join(sorted(fields)) or "none")
 valid = [r for x in people for r in x["rows"] if MIN_H <= r["tst_h"] <= MAX_H]
-print("nights:", show(sum(len(x["rows"]) for x in people)), "| valid (%d-%d h):" % (MIN_H, MAX_H), show(len(valid)))
+print("nights:", show(sum(len(x["rows"]) for x in people)), "| valid (%d-%d h):" % (MIN_H, MAX_H), show(len(valid)),
+      "| staged (deep or REM present):", show(sum(r["staged"] for r in valid)))
 print("by T1 survey match:", ", ".join("%s %s" % (k, show(v)) for k, v in collections.Counter(x["group"] for x in people).items()))
 
 for label, shift in (("from", 0), ("before", -WINDOW)):
@@ -164,5 +166,7 @@ for label, shift in (("from", 0), ("before", -WINDOW)):
         print("    %s: %s" % (lab, summ([sum(r[m] for r in w) / len(w) for _, w in keep], 2)))
     print("    regularity, SD of duration across nights (h): %s" % summ([phone.sd([r["tst_h"] for r in w]) for _, w in keep], 2))
     print("    regularity, SD of midpoint across nights (h): %s" % summ([phone.sd([r["mid_h"] for r in w]) for _, w in keep], 2))
+    print("    share of nights staged (%%): %s" % summ([100 * sum(r["staged"] for r in w) / len(w) for _, w in keep], 0))
+    print("    people with every window night staged: %s" % show(sum(all(r["staged"] for r in w) for _, w in keep)))
 
 print("\nsummaries that could not be read:", bad_records[0])
