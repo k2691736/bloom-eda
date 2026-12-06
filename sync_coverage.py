@@ -15,7 +15,7 @@ Prints aggregates only; writes nothing. Run in the TRE: python3 sync_coverage.py
 import os, re, collections
 from datetime import date, datetime
 from common import (BYOD, STUDY, T1_PART, T1_PARTNER, show, summ, header, subdirs, load_json, read_csv,
-                    day, folder_index, link_table, missing, bad_files)
+                    day, folder_index, link_table, missing, mask, bad_files)
 
 SLEEP = {"SleepAnalysis": "iPhone", "SleepSession": "Android"}
 T2_WEEKS = 20  # T2 window opens at 20 weeks
@@ -126,19 +126,31 @@ try:
     wk = next((c for c in cols if re.search(r"week", c, re.I) and re.search(r"gest|preg", c, re.I)), None)
     dy = next((c for c in cols if re.search(r"day", c, re.I) and re.search(r"gest|preg", c, re.I)), None)
     print("gestation columns used: weeks = %s | days = %s | creation = Participant Creation Date" % (wk, dy))
-    _, _, linked = link_table(rows, index)
+    col, _, linked = link_table(rows, index)
+    why, fmt = collections.Counter(), collections.Counter()  # why a linked person got no stage; value shapes (digits hidden)
     for p, r in linked.items():
+        fmt["creation " + mask(r.get("Participant Creation Date"))] += 1
+        fmt["weeks " + mask(r.get(wk)) if wk else "weeks (no column)"] += 1
         created = day(r.get("Participant Creation Date"))
-        if not wk or missing(r.get(wk)) or not created:
+        if not wk or missing(r.get(wk)):
+            why["weeks missing"] += 1
+            continue
+        if not created:
+            why["creation date not parsed"] += 1
             continue
         try:
             ga_days = float(r[wk]) * 7 + (0 if not dy or missing(r.get(dy)) else float(r[dy]))
         except ValueError:
+            why["weeks not a number"] += 1
             continue
         weeks_now = (ga_days + (today - created).days) / 7
         stage[p] = "before T2 window (<%d wk)" % T2_WEEKS if weeks_now < T2_WEEKS else "T2 window or later (%d+ wk)" % T2_WEEKS
+    print("study_data rows: %s | linked to phone folders: %s (via column %s) | staged: %s" % (
+        show(len(rows)), show(len(linked)), col, show(len(stage))))
+    print("no stage because: %s" % (", ".join("%s %s" % (k, show(v)) for k, v in why.items()) or "-"))
+    print("value shapes (digits as #): %s" % ", ".join("%s (%s)" % (k, show(v)) for k, v in fmt.most_common(6)))
 except (PermissionError, FileNotFoundError):
-    print("study-data.csv not readable")
+    print("study_data.csv not readable")
 
 cells = collections.Counter()
 for p, x in people.items():
