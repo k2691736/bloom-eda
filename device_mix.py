@@ -51,19 +51,20 @@ def evidence(p):
                 except (TypeError, ValueError):
                     pass
     platform = "iPhone" if "StepCount" in kinds or "SleepAnalysis" in kinds else "Android" if "Steps" in kinds or "SleepSession" in kinds else "unknown"
-    return why, platform
+    return why, platform, kinds
 
 
 staged = {x["person"]: any(r["staged"] for r in x["rows"]) for x in g.phone.people}
 sleepers = {x["person"] for x in g.phone.people if x["rows"]}
-rows = []
+rows, types = [], {}
 for p in subdirs(BYOD):
     if not subdirs(os.path.join(BYOD, p)):
         continue
-    why, platform = evidence(p)
+    why, platform, kinds = evidence(p)
     if staged.get(p):
         why.add("staged sleep")
     rows.append((p, platform, why))
+    types[p] = kinds
 
 header("Wearable vs phone only (people with any phone data)")
 print("people with phone data:", show(len(rows)))
@@ -75,6 +76,13 @@ reasons = collections.Counter(k for _, _, why in rows for k in why)
 print("wearable evidence (people; one person can have several):", ", ".join("%s %s" % (k, show(v)) for k, v in reasons.most_common()))
 only_types = sum(why == {"wearable-only data type"} for _, _, why in rows)
 print("wearable only on data type, no other evidence:", show(only_types))
+
+header("Data types by group (people with each type)")
+for pf in ("iPhone", "Android"):
+    for label, keep in (("phone only", lambda w: not w), ("wearable", bool)):
+        xs = [p for p, f, why in rows if f == pf and keep(why)]
+        c = collections.Counter(t for p in xs for t in types[p])
+        print("  [%s, %s] %s people: %s" % (pf, label, show(len(xs)), ", ".join("%s %s" % (t, show(n)) for t, n in c.most_common())))
 
 header("People with phone sleep")
 sl = [r for r in rows if r[0] in sleepers]
