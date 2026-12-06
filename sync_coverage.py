@@ -7,15 +7,15 @@ and Liza's "how many have phone sleep" question (6 Dec).
   and which data types they have.
 - Freshness: day folders and file modified dates by month, latest of each.
 - Sleep fields: key names only (no values; source names can be personal).
-- Stage: pregnant participants' current gestation from study-data.csv (gestation at creation
-  + days since creation). Partners have no gestation, so they are shown as their own group.
+- Stage: pregnant participants' current gestation from the T1 survey (weeks/days pregnant on
+  the completion date + days since). Partners have no gestation, so they are shown as their own group.
 
 Prints aggregates only; writes nothing. Run in the TRE: python3 sync_coverage.py
 """
 import os, re, collections
 from datetime import date, datetime
 from common import (BYOD, STUDY, T1_PART, T1_PARTNER, show, summ, header, subdirs, load_json, read_csv,
-                    day, folder_index, link_table, missing, mask, bad_files)
+                    day, folder_index, link_table, missing, mask, date_col, bad_files)
 
 SLEEP = {"SleepAnalysis": "iPhone", "SleepSession": "Android"}
 T2_WEEKS = 20  # T2 window opens at 20 weeks
@@ -120,37 +120,46 @@ for fname, who in ((T1_PART, "participant"), (T1_PARTNER, "partner")):
     except (PermissionError, FileNotFoundError):
         pass
 stage = {}
+# study_data.csv (6 Dec version) has few rows and no creation dates, so gestation comes from the
+# participant T1 survey: weeks/days pregnant on the day it was completed + days since.
 try:
-    rows = read_csv(STUDY)
+    srows = read_csv(STUDY)
+    print("study_data rows: %s | date-like columns: %s" % (show(len(srows)), ", ".join(
+        c for c in (srows[0] if srows else []) if re.search(r"date|creat|complet", c, re.I)) or "-"))
+except (PermissionError, FileNotFoundError):
+    print("study_data.csv not readable")
+try:
+    rows = read_csv(T1_PART)
     cols = list(rows[0]) if rows else []
-    wk = next((c for c in cols if re.search(r"week", c, re.I) and re.search(r"gest|preg", c, re.I)), None)
-    dy = next((c for c in cols if re.search(r"day", c, re.I) and re.search(r"gest|preg", c, re.I)), None)
-    print("gestation columns used: weeks = %s | days = %s | creation = Participant Creation Date" % (wk, dy))
-    col, _, linked = link_table(rows, index)
-    why, fmt = collections.Counter(), collections.Counter()  # why a linked person got no stage; value shapes (digits hidden)
+    gest = [c for c in cols if re.search(r"gest|preg", c, re.I)]
+    wk = next((c for c in gest if re.search(r"week|wk", c, re.I)), None)
+    dy = next((c for c in gest if re.search(r"day", c, re.I)), None)
+    dc = date_col(rows)
+    print("T1 survey gestation columns: weeks = %s | days = %s | date = %s | all gestation-like: %s" % (wk, dy, dc, ", ".join(gest[:8])))
+    _, _, linked = link_table(rows, index)
+    why, fmt = collections.Counter(), collections.Counter()
     for p, r in linked.items():
-        fmt["creation " + mask(r.get("Participant Creation Date"))] += 1
-        fmt["weeks " + mask(r.get(wk)) if wk else "weeks (no column)"] += 1
-        created = day(r.get("Participant Creation Date"))
+        fmt["date " + mask(r.get(dc))] += 1
+        fmt["weeks " + mask(r.get(wk))] += 1
+        done = day(r.get(dc)) if dc else None
         if not wk or missing(r.get(wk)):
             why["weeks missing"] += 1
             continue
-        if not created:
-            why["creation date not parsed"] += 1
+        if not done:
+            why["date not parsed"] += 1
             continue
         try:
             ga_days = float(r[wk]) * 7 + (0 if not dy or missing(r.get(dy)) else float(r[dy]))
         except ValueError:
             why["weeks not a number"] += 1
             continue
-        weeks_now = (ga_days + (today - created).days) / 7
+        weeks_now = (ga_days + (today - done).days) / 7
         stage[p] = "before T2 window (<%d wk)" % T2_WEEKS if weeks_now < T2_WEEKS else "T2 window or later (%d+ wk)" % T2_WEEKS
-    print("study_data rows: %s | linked to phone folders: %s (via column %s) | staged: %s" % (
-        show(len(rows)), show(len(linked)), col, show(len(stage))))
-    print("no stage because: %s" % (", ".join("%s %s" % (k, show(v)) for k, v in why.items()) or "-"))
+    print("participants linked: %s | staged: %s | no stage because: %s" % (
+        show(len(linked)), show(len(stage)), ", ".join("%s %s" % (k, show(v)) for k, v in why.items()) or "-"))
     print("value shapes (digits as #): %s" % ", ".join("%s (%s)" % (k, show(v)) for k, v in fmt.most_common(6)))
 except (PermissionError, FileNotFoundError):
-    print("study_data.csv not readable")
+    print("T1 survey not readable")
 
 cells = collections.Counter()
 for p, x in people.items():
