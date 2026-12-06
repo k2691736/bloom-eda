@@ -90,8 +90,16 @@ def shape(obj):
     return type(obj).__name__
 
 
+def renamed(path):
+    """Survey/_csv names changed on 6 Dec ("T1 Survey Questionnaire - Partner.csv" -> "T1_Survey_Questionnaire_Partner.csv")."""
+    if os.path.exists(path):
+        return path
+    d, b = os.path.split(path)
+    return os.path.join(d, re.sub(r"[ -]", "_", b.replace(" - ", "_")))
+
+
 def read_csv(path):
-    with open(path, newline="", encoding="utf-8-sig") as f:
+    with open(renamed(path), newline="", encoding="utf-8-sig") as f:
         return list(csv.DictReader(f))
 
 
