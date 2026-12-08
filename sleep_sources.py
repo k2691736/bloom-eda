@@ -39,7 +39,7 @@ HC_DEVICE = {1: "watch", 2: "Android phone", 4: "ring", 6: "other wearable app",
 RING = ("oura", "ultrahuman", "ringconn", "circular", "movano", "evie")
 WEARABLE_APP = ("fitbit", "garmin", "whoop", "withings", "polar", "zepp", "huami", "amazfit", "huawei", "xiaomi",
                 "mifit", "coros", "suunto", "wear", "galaxy.watch", "pixel.watch")
-PHONE_APP = ("sleepcycle", "sleep-cycle", "northcube", "pillow", "neybox", "urbandroid", "sleepasandroid", "shuteye",
+PHONE_APP = ("sleepcycle", "sleep-cycle", "northcube", "goodmorning", "lexwarelabs", "pillow", "neybox", "urbandroid", "sleepasandroid", "shuteye",
              "sleepscore", "calm", "headspace", "risescience", "bettersleep", "ipnos", "snorelab", "sleepzy",
              "sleeptown", "wellbeing", "mobiletimer", "bedtime", "sleepmonitor", "sleeptracker")
 PLATFORM = ("com.apple.health", "shealth", "samsung", "google.android.apps.fitness", "healthconnect", "healthdata")
@@ -215,6 +215,8 @@ print("people with any phone-recorded sleep or in-bed records: %s" % show0(len(p
 print("  of those, also have wearable sleep: %s | phone-recorded only: %s" % (show0(len(ph - only)), show0(len(only))))
 print("  phone-recorded only, by group: %s" % ", ".join("%s %s" % (k, show0(v)) for k, v in collections.Counter(grp(p) for p in only).most_common()))
 print("  phone-recorded only, by platform: %s" % ", ".join("%s %s" % (k, show0(v)) for k, v in collections.Counter("/".join(sorted(people[p]["platform"])) for p in only).most_common()))
+app_kinds = collections.Counter(k[1] for x in people.values() for k in x["kinds"] if k[0] == "phone sleep app")
+print("  phone sleep app record types (people): %s" % (", ".join("%s %s" % (k, show0(v)) for k, v in app_kinds.most_common()) or "none"))
 for c in PHONE_CATS:
     xs = [p for p in ph if c in people[p]["cats"]]
     if xs:
