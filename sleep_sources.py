@@ -9,8 +9,10 @@ What a phone can write without a wearable:
 - Android: Health Connect records with device type phone, or from Digital Wellbeing bedtime mode.
 - Manual entry (HealthKit HKWasUserEntered, Health Connect recordingMethod 3).
 
-Each sleep record is put in one source category from its source fields (sourceName, sourceId,
-dataOrigin, device type). Source names can be personal ("X's iPhone"): they are only pattern-matched,
+Each sleep record is put in one source category from its source fields (metadata.sourceId,
+dataOrigin, device type). In this export sourceName is a placeholder ("sourceproxy"), so Apple's own
+devices (com.apple.health.<device UUID>) are told apart per person by what they write: a device that
+only writes "in bed" is the iPhone itself; one that writes asleep, awake or stages is a Watch. Source names can be personal ("X's iPhone"): they are only pattern-matched,
 never printed. App identifiers are printed only when 5+ people have them.
 
 Nights: same rules as byod_sleep_eda.py (episodes, main sleep per night, 3-16 h valid), with in-bed
@@ -42,32 +44,45 @@ PHONE_APP = ("sleepcycle", "sleep-cycle", "northcube", "pillow", "neybox", "urba
              "sleeptown", "wellbeing", "mobiletimer", "bedtime", "sleepmonitor", "sleeptracker")
 PLATFORM = ("com.apple.health", "shealth", "samsung", "google.android.apps.fitness", "healthconnect", "healthdata")
 THRESH = (1, 3, 5, 7, 14)
+APPLE = "apple device"  # placeholder before the per-device decision
 STAGED = {"core", "deep", "REM", "light"}
 
 
-def origin(r):
-    """App identifier of a record (not personal): HealthKit sourceId or Health Connect dataOrigin."""
+def source_id(r):
+    """Full source identifier (HealthKit metadata.sourceId or Health Connect dataOrigin). Apple's own
+    sources are com.apple.health.<device UUID>: one per device, so it tells a person's devices apart."""
     md = r.get("metadata") if isinstance(r.get("metadata"), dict) else {}
-    o = r.get("sourceId") or md.get("dataOrigin") or r.get("dataOrigin") or ""
+    o = r.get("sourceId") or md.get("sourceId") or md.get("dataOrigin") or r.get("dataOrigin") or ""
     if isinstance(o, dict):
         o = o.get("packageName") or ""
-    o = str(o).lower()
-    o = "com.apple.health" if o.startswith("com.apple.health") else o  # com.apple.health.<device UUID>
+    o = str(o).strip().lower()
+    return "" if o in ("none", "null") else o
+
+
+def origin(r):
+    """App identifier for printing (device UUIDs removed)."""
+    o = source_id(r)
+    o = "com.apple.health" if o.startswith("com.apple.health") else o
     return re.sub(r"[0-9a-f]{8}-[0-9a-f-]{27,}", "#", o)
 
 
 def category(r):
     md = r.get("metadata") if isinstance(r.get("metadata"), dict) else {}
-    name = " ".join(str(r.get(k) or "") for k in ("sourceName", "source_type", "source")).lower()
+    # sourceName is "sourceproxy" or "none" in this export (8 Dec), source_type only "healthkit"/"healthconnect"
+    name = " ".join(str(v or "") for v in (r.get("sourceName"), md.get("sourceName"), r.get("source"))).lower()
+    name = name.replace("sourceproxy", "").replace("none", "")
     app = origin(r)
-    dev = md.get("device") if isinstance(md.get("device"), dict) else {}
+    dev = md.get("device")
+    dev_type = dev.get("type") if isinstance(dev, dict) else dev
     if str(md.get("HKWasUserEntered", "")).lower() in ("1", "true") or str(md.get("recordingMethod", "")) == "3":
         return "manual entry"
     try:
-        if int(dev.get("type", -1)) in HC_DEVICE:
-            return HC_DEVICE[int(dev["type"])]
+        if int(dev_type) in HC_DEVICE:
+            return HC_DEVICE[int(dev_type)]
     except (TypeError, ValueError):
         pass
+    if app == "com.apple.health":
+        return APPLE  # decided per device from what it writes (see apple_device)
     txt = name + " " + app
     if "watch" in txt and not any(a in app for a in PHONE_APP + WEARABLE_APP):
         return "watch"
@@ -85,19 +100,19 @@ def category(r):
 
 
 def parse(path):
-    """Yield (category, origin, kind label, start, end) for each sleep record / stage."""
+    """Yield (category, source id, origin, kind label, start, end) for each sleep record / stage."""
     for r in (load_json(path) or {}).get("records", []):
         if not isinstance(r, dict):
             continue
-        c, o = category(r), origin(r)
+        c, sid, o = category(r), source_id(r), origin(r)
         try:
             if "value" in r:
-                yield c, o, HK_VALUE.get(int(r["value"]), "other"), phone.ts(r["startDate"]), phone.ts(r["endDate"])
+                yield c, sid, o, HK_VALUE.get(int(r["value"]), "other"), phone.ts(r["startDate"]), phone.ts(r["endDate"])
             elif r.get("stages"):
                 for s in r["stages"]:
-                    yield c, o, HC_STAGE.get(int(s["stage"]), "other"), phone.ts(s["startTime"]), phone.ts(s["endTime"])
+                    yield c, sid, o, HC_STAGE.get(int(s["stage"]), "other"), phone.ts(s["startTime"]), phone.ts(s["endTime"])
             else:
-                yield c, o, "sleeping", phone.ts(r["startTime"]), phone.ts(r["endTime"])
+                yield c, sid, o, "sleeping", phone.ts(r["startTime"]), phone.ts(r["endTime"])
         except (KeyError, ValueError, TypeError):
             phone.bad_records[0] += 1
 
@@ -107,21 +122,30 @@ people = {}  # person: {"cats": {cat: [intervals]}, "kinds": Counter((cat, kind)
 recs = collections.Counter()           # (cat, kind): records
 for p in subdirs(BYOD):
     x = {"cats": collections.defaultdict(list), "kinds": set(), "origins": set(), "platform": set()}
+    raw = []
     for d in subdirs(os.path.join(BYOD, p)):
         for k, pf in (("SleepAnalysis", "iPhone"), ("SleepSession", "Android")):
             fp = os.path.join(BYOD, p, d, k + ".json")
             if not os.path.exists(fp):
                 continue
             x["platform"].add(pf)
-            for c, o, kind, s, e in parse(fp):
-                if e <= s:
-                    continue
-                recs[(c, kind)] += 1
-                x["kinds"].add((c, kind))
-                x["origins"].add(o or "(none)")
-                # wearables: asleep only (as byod_sleep_eda). Phone categories: in bed counts too.
-                if kind in ASLEEP or (c in PHONE_CATS and kind in ("in bed", "awake in bed")):
-                    x["cats"][c].append((s, e, "unspecified"))
+            for c, sid, o, kind, s, e in parse(fp):
+                if e > s:
+                    raw.append((c, sid, o, kind, s, e))
+    # Apple's own sources, per device: an iPhone alone only writes "in bed"; asleep, awake or stages need a Watch
+    dev_kinds = collections.defaultdict(set)
+    for c, sid, _, kind, _, _ in raw:
+        if c == APPLE:
+            dev_kinds[sid].add(kind)
+    apple_cat = {sid: "iPhone itself (in bed)" if ks <= {"in bed"} else "watch" for sid, ks in dev_kinds.items()}
+    for c, sid, o, kind, s, e in raw:
+        c = apple_cat[sid] if c == APPLE else c
+        recs[(c, kind)] += 1
+        x["kinds"].add((c, kind))
+        x["origins"].add(o or "(none)")
+        # wearables: asleep only (as byod_sleep_eda). Phone categories: in bed counts too.
+        if kind in ASLEEP or (c in PHONE_CATS and kind in ("in bed", "awake in bed")):
+            x["cats"][c].append((s, e, "unspecified"))
     if x["platform"]:
         people[p] = x
 
@@ -139,9 +163,13 @@ def grp(p):
     return phone.group.get(p, "no T1 survey match")
 
 
+def show0(n):
+    return "0" if n == 0 else show(n)
+
+
 def threshold_line(label, nights_by_person):
     n = [len(v) for v in nights_by_person.values()]
-    print("  %-46s people %4s | %s" % (label, show(len(n)), " | ".join("%d+: %s" % (t, show(sum(k >= t for k in n))) for t in THRESH)))
+    print("  %-46s people %4s | %s" % (label, show0(len(n)), " | ".join("%d+: %s" % (t, show0(sum(k >= t for k in n))) for t in THRESH)))
 
 
 wear = {p: bool(why) for p, _, why in dm.rows}
@@ -149,13 +177,13 @@ n_health = len(dm.rows)
 
 header("1. Who has any health-app sleep, by wearable vs phone-only users")
 print("people with health-app data: %s | wearable users %s | phone-only users %s" % (
-    show(n_health), show(sum(wear.values())), show(n_health - sum(wear.values()))))
+    show0(n_health), show0(sum(wear.values())), show0(n_health - sum(wear.values()))))
 print("people with a sleep file (any records): %s | wearable users %s | phone-only users %s" % (
-    show(len(people)), show(sum(wear.get(p, False) for p in people)), show(sum(not wear.get(p, False) for p in people))))
+    show0(len(people)), show0(sum(wear.get(p, False) for p in people)), show0(sum(not wear.get(p, False) for p in people))))
 for pf in ("iPhone", "Android"):
     xs = [p for p in people if pf in people[p]["platform"]]
     print("  [%s] with sleep file %s | wearable users %s | phone-only users %s" % (
-        pf, show(len(xs)), show(sum(wear.get(p, False) for p in xs)), show(sum(not wear.get(p, False) for p in xs))))
+        pf, show0(len(xs)), show0(sum(wear.get(p, False) for p in xs)), show0(sum(not wear.get(p, False) for p in xs))))
 print("note: wearable users include anyone with staged sleep, so phone-only users with sleep can only have unstaged sleep")
 
 header("2. People and records by source category (one person can have several)")
@@ -164,13 +192,13 @@ for c in CATS:
     n_p = sum(any(k[0] == c for k in x["kinds"]) for x in people.values())
     n_r = sum(v for k, v in recs.items() if k[0] == c)
     if n_p or n_r:
-        print("  %-38s %8s %10s" % (c, show(n_p), show(n_r)))
+        print("  %-38s %8s %10s" % (c, show0(n_p), show0(n_r)))
 
 header("3. Record type by source category (records; people in brackets)")
 for c in CATS:
     ks = sorted({k for k in recs if k[0] == c}, key=lambda k: -recs[k])
     if ks:
-        print("  [%s] %s" % (c, ", ".join("%s %s (%s)" % (k[1], show(recs[k]), show(sum(k in x["kinds"] for x in people.values()))) for k in ks)))
+        print("  [%s] %s" % (c, ", ".join("%s %s (%s)" % (k[1], show0(recs[k]), show0(sum(k in x["kinds"] for x in people.values()))) for k in ks)))
 
 header("4. App identifiers with 5+ people (others grouped)")
 oc = collections.Counter(o for x in people.values() for o in x["origins"])
@@ -178,19 +206,19 @@ small = sum(v for v in oc.values() if v < 5)
 for o, v in oc.most_common():
     if v >= 5:
         print("  %-50s people %s" % (o, v))
-print("  apps with under 5 people each: %d apps, %s person-app pairs" % (sum(v < 5 for v in oc.values()), show(small) if small else 0))
+print("  apps with under 5 people each: %d apps, %s person-app pairs" % (sum(v < 5 for v in oc.values()), show0(small) if small else 0))
 
 header("5. Phone-recorded sleep (phone itself, phone sleep app, Android phone, manual entry)")
 ph = {p for p, x in people.items() if any(c in x["cats"] for c in PHONE_CATS)}
 only = {p for p in ph if not any(c not in PHONE_CATS for c in people[p]["cats"])}
-print("people with any phone-recorded sleep or in-bed records: %s" % show(len(ph)))
-print("  of those, also have wearable sleep: %s | phone-recorded only: %s" % (show(len(ph - only)), show(len(only))))
-print("  phone-recorded only, by group: %s" % ", ".join("%s %s" % (k, show(v)) for k, v in collections.Counter(grp(p) for p in only).most_common()))
-print("  phone-recorded only, by platform: %s" % ", ".join("%s %s" % (k, show(v)) for k, v in collections.Counter("/".join(sorted(people[p]["platform"])) for p in only).most_common()))
+print("people with any phone-recorded sleep or in-bed records: %s" % show0(len(ph)))
+print("  of those, also have wearable sleep: %s | phone-recorded only: %s" % (show0(len(ph - only)), show0(len(only))))
+print("  phone-recorded only, by group: %s" % ", ".join("%s %s" % (k, show0(v)) for k, v in collections.Counter(grp(p) for p in only).most_common()))
+print("  phone-recorded only, by platform: %s" % ", ".join("%s %s" % (k, show0(v)) for k, v in collections.Counter("/".join(sorted(people[p]["platform"])) for p in only).most_common()))
 for c in PHONE_CATS:
     xs = [p for p in ph if c in people[p]["cats"]]
     if xs:
-        print("  [%s] people %s | of those, no wearable sleep %s" % (c, show(len(xs)), show(sum(p in only for p in xs))))
+        print("  [%s] people %s | of those, no wearable sleep %s" % (c, show0(len(xs)), show0(sum(p in only for p in xs))))
 
 header("6. Valid nights (3-16 h) by source, all time (same thresholds as Xiaoyu's table, no stage rule)")
 for c in CATS:
@@ -211,16 +239,16 @@ for label, keep in (("all with phone-recorded sleep", ph), ("phone-recorded only
     w = {p: t1_nights(p, nb_ph[p]) for p in keep}
     no_t1 = sum(v is None for v in w.values())
     w = {p: v for p, v in w.items() if v is not None}
-    print("  [%s] with T1 date %s, no T1 date %s" % (label, show(len(w)), show(no_t1)))
-    print("    nights in window: " + " | ".join("%d+: %s" % (t, show(sum(len(v) >= t for v in w.values()))) for t in THRESH))
+    print("  [%s] with T1 date %s, no T1 date %s" % (label, show0(len(w)), show0(no_t1)))
+    print("    nights in window: " + " | ".join("%d+: %s" % (t, show0(sum(len(v) >= t for v in w.values()))) for t in THRESH))
     five = [p for p, v in w.items() if len(v) >= phone.MIN_NIGHTS]
     print("    5+ nights: %s (participants %s, partners %s) | already in the T1 health-app sample: %s" % (
-        show(len(five)), show(sum(grp(p) == "participant" for p in five)), show(sum(grp(p) == "partner" for p in five)),
-        show(len(set(five) & g.phone_keep))))
+        show0(len(five)), show0(sum(grp(p) == "participant" for p in five)), show0(sum(grp(p) == "partner" for p in five)),
+        show0(len(set(five) & g.phone_keep))))
     if len(five) >= 5:
         print("    mean hours per night in window: %s" % summ([sum(r["tst_h"] for r in w[p]) / len(w[p]) for p in five], 2))
         # a fixed bedtime schedule writes the same times every night
-        print("    in-bed start SD under 5 min (looks like a fixed schedule, not behaviour): %s" % show(
+        print("    in-bed start SD under 5 min (looks like a fixed schedule, not behaviour): %s" % show0(
             sum(phone.sd([r["onset_h"] for r in w[p]]) < 5 / 60 for p in five)))
 
 header("8. Phone-recorded sleep by month (people with 1+ valid night that month)")
@@ -229,7 +257,7 @@ for p, v in nb_ph.items():
     for r in v:
         months[r["night"].strftime("%Y-%m")][p in only].add(p)
 for m in sorted(months):
-    print("  %s: all %s | phone-recorded only %s" % (m, show(len(months[m][0] | months[m][1])), show(len(months[m][1]))))
+    print("  %s: all %s | phone-recorded only %s" % (m, show0(len(months[m][0] | months[m][1])), show0(len(months[m][1]))))
 last = max((r["night"] for v in nb_ph.values() for r in v), default=None)
 print("latest phone-recorded night:", last.strftime("%Y-%m") if last else "none")
 
