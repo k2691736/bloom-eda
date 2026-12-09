@@ -6,7 +6,7 @@ pattern, and can be set with environment variables if the guess is wrong:
   SPAIN_ROOT    default /dataset/GLUCO_CGM
   SPAIN_GARMIN  Garmin folder name under SPAIN_ROOT (default: first folder with "garmin" in its name, not BYOD)
   SPAIN_T1      T1 survey csv path (default: file in Survey/_csv with "T1" and "survey" in its name, not partner)
-  SPAIN_SDK_DIR SDK subfolder in each person folder (default sdk; BLOOM used garmin)
+  SPAIN_SDK_DIR SDK subfolder in each person folder (default garmin: one file per signal, *_spo2.json)
   SPAIN_SPO2    api | sdk | auto (default auto = the source with more adequate nights)
 All scripts only read and print. Counts under 5 print as "<5"; medians and CIs need 10+ people.
 """
@@ -23,7 +23,8 @@ MIN_SPO2_H = 4                # adequate SpO2 night: readings cover 4+ h of the 
 MIN_SPO2_READINGS = 20        # ... and 20+ readings
 SPO2_KEY = re.compile(r"spo2|pulse.?ox|oxygen|saturation", re.I)
 closed = []  # person folders that did not open in the last load_people()
-SDK_DIR = os.environ.get("SPAIN_SDK_DIR", "sdk")
+SDK_DIR = os.environ.get("SPAIN_SDK_DIR", "garmin")
+SDK_FILE = re.compile(r"spo2|pulse.?ox", re.I)  # only SDK files with this in the name are opened (73 GB in total)
 TIME_KEYS = ("timestamp", "startTimestamp", "time", "startTime", "startTimeInSeconds", "timestampInSeconds")
 
 
@@ -163,25 +164,14 @@ def value_key(rec, tk):
 
 
 def sdk_spo2(person_dir, seen=None):
-    """Sorted (epoch s, SpO2) from SDK files. Files without an SpO2-like word are skipped unread."""
+    """Sorted (epoch s, SpO2) from SDK files whose name has spo2 / pulseox in it."""
     out = []
     for root, _, fs in os.walk(os.path.join(person_dir, SDK_DIR)):
         for f in fs:
-            if not f.endswith(".json"):
+            if not f.endswith(".json") or not SDK_FILE.search(f):
                 continue
-            fp = os.path.join(root, f)
-            try:
-                with open(fp, encoding="utf-8") as fh:
-                    text = fh.read()
-            except (OSError, UnicodeDecodeError):
-                continue
-            if not SPO2_KEY.search(text):
-                continue
-            try:
-                obj = unwrap(json.loads(text))
-            except ValueError:
-                continue
-            for sig, tk, recs in series(obj, "(unnamed)"):
+            obj = unwrap(load_json(os.path.join(root, f)))
+            for sig, tk, recs in series(obj, "spo2"):
                 if seen is not None:
                     seen[(sig, ", ".join(sorted(recs[0].keys()))[:150])] += 1
                 if not SPO2_KEY.search(sig):

@@ -110,12 +110,11 @@ for p in people:
     if not os.path.isdir(d):
         continue
     done += 1
-    for root, _, fs in os.walk(d):  # os.walk skips folders that do not open
-        for f in fs[:40]:
-            if not f.endswith(".json") or not sc.SPO2_KEY.search(f) and len(fs) > 40:
-                continue
+    for root, _, fs in os.walk(d):  # only SpO2 and wrist-status files (the folder is 73 GB)
+        for f in [f for f in fs if f.endswith(".json") and re.search(r"spo2|pulse.?ox|wrist", f, re.I)][:10]:
             obj = sc.unwrap(sc.load_json(os.path.join(root, f)))
-            for sig, tk, recs in sc.series(obj, "(unnamed)"):
+            label = "spo2" if sc.SDK_FILE.search(f) else "wristStatus"
+            for sig, tk, recs in sc.series(obj, label):
                 seen[(sig, tk, ", ".join(sorted(recs[0].keys()))[:160])] += 1
 for (sig, tk, keys), n in sorted(seen.items()):
     flag = "  <- SpO2 value key: %s" % sc.value_key({k: 0 for k in keys.split(", ")}, tk) if sc.SPO2_KEY.search(sig) else ""
