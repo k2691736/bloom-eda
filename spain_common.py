@@ -127,17 +127,30 @@ def night_from_api(r):
 
 # ---------- Garmin SDK ----------
 
+ISO = re.compile(r"(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d)(\.\d+)?)?\s*(Z|[+-]\d\d:?\d\d)?")
+
+
 def to_epoch(v):
+    """Epoch seconds from s / ms / us / ns numbers (also as text) or ISO text with or without zone (no zone = UTC)."""
     try:
-        if isinstance(v, (int, float)) or (isinstance(v, str) and v.isdigit()):
-            v = float(v)
+        if isinstance(v, bool) or v is None:
+            return None
+        if isinstance(v, (int, float)) or re.fullmatch(r"\s*\d+(\.\d+)?\s*", str(v)):
+            x = float(v)
             for limit, div in ((1e17, 1e9), (1e14, 1e6), (1e11, 1e3)):  # ns, us, ms
-                if v > limit:
-                    return v / div
-            return v
-        t = datetime.fromisoformat(str(v).replace("Z", "+00:00")[:25])
-        return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp()
-    except (ValueError, OSError, OverflowError):
+                if x > limit:
+                    return x / div
+            return x
+        m = ISO.search(str(v))
+        if not m:
+            return None
+        y, mo, d, h, mi, sec, frac, zone = m.groups()
+        t = datetime(int(y), int(mo), int(d), int(h), int(mi), int(sec or 0), tzinfo=timezone.utc).timestamp() + float(frac or 0)
+        if zone and zone != "Z":
+            z = zone.replace(":", "")
+            t -= (1 if z[0] == "+" else -1) * (int(z[1:3]) * 3600 + int(z[3:5]) * 60)
+        return t
+    except (ValueError, OverflowError, OSError):
         return None
 
 

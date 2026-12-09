@@ -233,12 +233,12 @@ say("\nSlide 10 (cohort number): a single night's median SpO2 sits on average %.
 write(os.path.join(EG, "results.txt"), "\n".join(res) + "\n")
 
 # ---------- slide 4 movement: SDK actigraphy and wrist status, chosen people only ----------
-sdk_check = {}  # (person, pattern) -> (files, records, days from the night to the nearest record)
+sdk_check = {}  # (person, pattern) -> (files, records, days from the night to the nearest record, unreadable time shapes)
 
 
 def sdk_values(p, name_pat, keys, t0, t1):
     """(epoch s, value) from SDK files whose name matches name_pat, inside t0..t1. Only this person's files are opened."""
-    out, nfiles, nrec, nearest = [], 0, 0, None
+    out, nfiles, nrec, nearest, bad = [], 0, 0, None, collections.Counter()
     base = os.path.join(sc.garmin_dir(), p)
     for sub in sc.SDK_DIRS:
         for root, _, fs in os.walk(os.path.join(base, sub)):
@@ -249,17 +249,19 @@ def sdk_values(p, name_pat, keys, t0, t1):
                 for sig, tk, recs in sc.series(sc.unwrap(sc.load_json(os.path.join(root, f))), name_pat):
                     vk = next((k for k in keys if k in recs[0]), None)
                     if not vk:
+                        bad["no value key; record keys: " + ", ".join(sorted(recs[0]))[:80]] += 1
                         continue
                     for r in recs:
                         t = sc.to_epoch(r.get(tk))
                         if t is None:
+                            bad["%s=%s" % (tk, sc.mask(r.get(tk))[:40])] += 1
                             continue
                         nrec += 1
                         d = 0 if t0 <= t <= t1 else min(abs(t - t0), abs(t - t1)) / 86400
                         nearest = d if nearest is None else min(nearest, d)
                         if t0 - 1800 <= t <= t1 + 1800:
                             out.append((t, r.get(vk)))
-    sdk_check[(p, name_pat)] = (nfiles, nrec, nearest)
+    sdk_check[(p, name_pat)] = (nfiles, nrec, nearest, bad)
     return sorted(out, key=lambda x: x[0])
 
 
@@ -305,8 +307,10 @@ for letter in picks:
     print("%s: actigraphy epochs %d, wrist-status records %d, status values %s" % (
         letter, len(act), len(wrist), sorted({str(v) for _, v in wrist})[:6]))
     for pat in ("actigraphy", "wristStatus"):
-        nf, nr, near = sdk_check[(p, pat)]
+        nf, nr, near, bad = sdk_check[(p, pat)]
         print("   %s files %d, records %d, nearest record %s days from this night" % (pat, nf, nr, "-" if near is None else "%.0f" % near))
+        for k, v in bad.most_common(3):
+            print("     not read: %s (%d)" % (k, v))
     write(os.path.join(ASK, "%s_fortnight.svg" % letter), fsvg)
     write(os.path.join(ASK, "%s_numbers.txt" % letter), "gestational week %d\nmedian / 10th percentile SpO2 %.1f / %.1f\n"
           "usual 10th percentile (other nights in fortnight) %.1f\ndifference %+.1f\nnights in fortnight %d\n" % (
