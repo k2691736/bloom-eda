@@ -1,0 +1,250 @@
+"""Spain (GLUCO_CGM): files for egress, in two folders under ~/spain_figs/.
+
+egress/    aggregate figures and numbers only (counts under 5 hidden, medians and CIs for 10+ people):
+           slide3_people_per_week.svg, slide6_one_vs_several_nights.svg, slide7_change_over_pregnancy.svg,
+           slide9_survey.svg, results.txt (all numbers, incl. slide 8 and the cohort number for slide 10)
+ask_ben/   the chosen opening nights (SPAIN_PICK, default D,G = letters on best.html): night and fortnight
+           figures and their numbers. PARTICIPANT-LEVEL: only with Ben's explicit approval, never by default.
+
+Rebuilds the spain_figs pages first, so the letters match best.html from the same data.
+Run in the TRE: python3 spain_export.py 2>/dev/null
+"""
+import os, io, re, random, statistics, collections, contextlib
+from datetime import timedelta
+from common import pct, read_csv, missing, MIN_N, MIN_SUMMARY
+import spain_common as sc
+
+with contextlib.redirect_stdout(io.StringIO()):
+    import spain_figs as fg
+
+EG, ASK = os.path.join(fg.OUT, "egress"), os.path.join(fg.OUT, "ask_ben")
+for d in (EG, ASK):
+    os.makedirs(d, exist_ok=True)
+res = []
+say = lambda *a: res.append(" ".join(str(x) for x in a))
+show = lambda n: str(n) if n >= MIN_N else "<5"
+svg = lambda w, h, body: '<svg width="%d" height="%d" xmlns="http://www.w3.org/2000/svg" font-family="sans-serif">%s</svg>' % (w, h, body)
+
+
+def write(name, text):
+    with open(name, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def ci(vals, stat=None):
+    lo, hi = sc.boot_ci(vals, stat=stat) if stat else sc.boot_ci(vals)
+    return lo, hi
+
+
+people, good, anchor, gaw = fg.people, fg.good, fg.anchor, fg.gaw
+on_scale = [p for p in people if p in anchor]
+say("Spain (GLUCO_CGM) Garmin sleep SpO2: aggregate results. SpO2 from Garmin API sleep summaries (about 1 reading/min).")
+say("Counts under 5 shown as <5; medians and CIs only for 10+ people. Adequate night: 20+ readings, 4+ h covered.")
+say("people with valid sleep nights: %d | nights: %d | adequate SpO2 nights: %d | with a gestation date: %d" % (
+    len(people), sum(map(len, people.values())), sum(map(len, good.values())), len(on_scale)))
+
+# ---------- slide 3 (aggregate): people per gestational week ----------
+anyw, okw = collections.defaultdict(set), collections.defaultdict(set)
+for p in on_scale:
+    for n in people[p]:
+        anyw[gaw(p, n["night"])].add(p)
+        if n["api"]["adequate"]:
+            okw[gaw(p, n["night"])].add(p)
+weeks = [w for w in sorted(anyw) if len(anyw[w]) >= MIN_N]
+W, H, x0, bw = 760, 300, 50, (700 / max(len(weeks), 1))
+top = max([len(anyw[w]) for w in weeks] or [1])
+b = []
+for i, w in enumerate(weeks):
+    for s_, col in ((anyw, "#cfe3d8"), (okw, "#1b7f5a")):
+        n_ = len(s_[w])
+        if n_ >= MIN_N:
+            hh = 220 * n_ / top
+            b.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="%s"/>' % (x0 + i * bw + 1, 250 - hh, bw - 2, hh, col))
+    b.append('<text x="%.1f" y="266" font-size="10" text-anchor="middle">%d</text>' % (x0 + i * bw + bw / 2, w))
+b.append('<text x="%d" y="290" font-size="11" text-anchor="end">gestational week</text>' % (W - 10))
+b.append('<text x="%d" y="18" font-size="12">People contributing each week: light = any Garmin sleep night, dark = night with adequate SpO2 (weeks with 5+ people)</text>' % x0)
+write(os.path.join(EG, "slide3_people_per_week.svg"), svg(W, H, "".join(b)))
+say("\nSlide 3: people per gestational week (any night | adequate SpO2):",
+    ", ".join("%d: %s|%s" % (w, show(len(anyw[w])), show(len(okw[w]))) for w in sorted(anyw)))
+
+# ---------- slide 6: one night vs several ----------
+say("\nSlide 6: one night vs the other nights of the same gestational fortnight (fortnights with 10+ adequate nights)")
+six = {}
+for metric in ("p10", "median"):
+    rnd, per = random.Random(7), collections.defaultdict(lambda: collections.defaultdict(list))
+    for p, v in good.items():
+        by_f = collections.defaultdict(list)
+        for n in v:
+            by_f[(gaw(p, n["night"]) if p in anchor else (n["night"] - people[p][0]["night"]).days // 7) // 2].append(n["api"][metric])
+        for vals in by_f.values():
+            if len(vals) < 10:
+                continue
+            acc = collections.defaultdict(float)
+            for _ in range(200):
+                s_ = vals[:]
+                rnd.shuffle(s_)
+                ref = sum(s_[7:]) / len(s_[7:])
+                for k in (1, 3, 7):
+                    acc[k] += abs(sum(s_[:k]) / k - ref)
+            for k in (1, 3, 7):
+                per[p][k].append(acc[k] / 200)
+    six[metric] = {}
+    for k in (1, 3, 7):
+        vals = [sc.mean(d[k]) for d in per.values()]
+        lo, hi = ci(vals)
+        six[metric][k] = (sc.mean(vals), lo, hi, len(vals))
+        say("  %s SpO2, %d night%s: mean absolute difference %.2f points (95%% CI %.2f to %.2f), people %d" % (
+            "10th percentile" if metric == "p10" else "median", k, "" if k == 1 else "s", sc.mean(vals), lo, hi, len(vals)))
+W, H = 620, 320
+top = max(v[2] for m in six.values() for v in m.values()) * 1.15
+b = ['<text x="50" y="18" font-size="12">How far a 1-, 3- or 7-night average sits from the person\'s other nights (SpO2 points, 95% CI)</text>']
+for j, (metric, col, lab) in enumerate((("median", "#1b7f5a", "median SpO2"), ("p10", "#b5651d", "10th percentile SpO2"))):
+    for i, k in enumerate((1, 3, 7)):
+        m, lo, hi, n_ = six[metric][k]
+        x = 80 + i * 170 + j * 60
+        y = lambda v: 270 - 230 * v / top
+        b.append('<rect x="%d" y="%.1f" width="50" height="%.1f" fill="%s"/>' % (x, y(m), 270 - y(m), col))
+        b.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" stroke="#222"/>' % (x + 25, x + 25, y(lo), y(hi)))
+        b.append('<text x="%d" y="%.1f" font-size="11" text-anchor="middle">%.1f</text>' % (x + 25, y(hi) - 4, m))
+    b.append('<rect x="%d" y="296" width="10" height="10" fill="%s"/><text x="%d" y="305" font-size="11">%s</text>' % (80 + j * 200, col, 94 + j * 200, lab))
+for i, k in enumerate((1, 3, 7)):
+    b.append('<text x="%d" y="286" font-size="12" text-anchor="middle">%d night%s</text>' % (80 + i * 170 + 55, k, "" if k == 1 else "s"))
+b.append('<text x="50" y="316" font-size="10" fill="#666">people %d</text>' % six["median"][1][3])
+write(os.path.join(EG, "slide6_one_vs_several_nights.svg"), svg(W, H + 10, "".join(b)))
+
+# ---------- slide 7 (aggregate): change over pregnancy ----------
+say("\nSlide 7: change over pregnancy (weekly means of 2+ adequate nights, people with 3+ such weeks)")
+slopes = {}
+for metric in ("p10", "median"):
+    pts = {}
+    for p in on_scale:
+        wk = collections.defaultdict(list)
+        for n in good.get(p, []):
+            wk[gaw(p, n["night"])].append(n["api"][metric])
+        wk = {w: sum(x) / len(x) for w, x in wk.items() if len(x) >= 2}
+        if len(wk) >= 3:
+            pts[p] = sorted(wk.items())
+
+    def slope(keys, pts=pts):
+        sxy = sxx = 0
+        for p in keys:
+            xs = pts[p]
+            mx, my = sum(w for w, _ in xs) / len(xs), sum(y for _, y in xs) / len(xs)
+            sxy += sum((w - mx) * (y - my) for w, y in xs)
+            sxx += sum((w - mx) ** 2 for w, _ in xs)
+        return 4 * sxy / sxx if sxx else 0
+    lo, hi = ci(list(pts), stat=slope)
+    slopes[metric] = (slope(list(pts)), lo, hi, len(pts), pts)
+    say("  %s SpO2: within-person change per 4 weeks %.2f points (95%% CI %.2f to %.2f), people %d" % (
+        "10th percentile" if metric == "p10" else "median", slope(list(pts)), lo, hi, len(pts)))
+byw = collections.defaultdict(list)
+for v in slopes["median"][4].values():
+    for w, y in v:
+        byw[w].append(y)
+rows = [(w, sorted(v)) for w, v in sorted(byw.items()) if len(v) >= MIN_SUMMARY]
+W, H = 720, 330
+if rows:
+    w0, w1 = rows[0][0], rows[-1][0]
+    allq = [pct(v, q) for _, v in rows for q in (.25, .75)]
+    ya, yb = int(min(allq)) - 1, int(max(allq)) + 2
+    g, sx, sy = fg.axes(W, H - 30, (46, 10, 30, 44), w0 - .5, w1 + .5, ya, yb, [(w, str(w)) for w, _ in rows],
+                        list(range(ya, yb + 1)), "gestational week", "median SpO2, %: median and IQR across people")
+    g.append('<polygon fill="#1b7f5a" fill-opacity=".15" points="%s"/>' % " ".join(
+        ["%.1f,%.1f" % (sx(w), sy(pct(v, .75))) for w, v in rows] + ["%.1f,%.1f" % (sx(w), sy(pct(v, .25))) for w, v in reversed(rows)]))
+    g.append('<polyline fill="none" stroke="#1b7f5a" stroke-width="3" points="%s"/>' % " ".join("%.1f,%.1f" % (sx(w), sy(pct(v, .5))) for w, v in rows))
+    for w, v in rows:
+        g.append('<text x="%.1f" y="%d" font-size="9" text-anchor="middle" fill="#666">%d</text>' % (sx(w), H - 6, len(v)))
+    s_, lo, hi, n_, _ = slopes["median"]
+    g.append('<text x="50" y="14" font-size="12">Within-person change: %.2f points per 4 weeks (95%% CI %.2f to %.2f), %d people. Numbers at the bottom: people per week.</text>' % (s_, lo, hi, n_))
+    write(os.path.join(EG, "slide7_change_over_pregnancy.svg"), svg(W, H, "".join(g)))
+
+# ---------- slide 8 ----------
+diffs = []
+for p, v in good.items():
+    v = [n for n in v if n["awake_min_per_h"] is not None]
+    if len(v) >= 6:
+        s_ = sorted(v, key=lambda n: n["api"]["p10"])
+        cut = len(s_) // 3
+        diffs.append(sc.mean(n["awake_min_per_h"] for n in s_[:cut]) - sc.mean(n["awake_min_per_h"] for n in s_[cut:]))
+lo, hi = ci(diffs)
+say("\nSlide 8: lowest-third SpO2 nights minus the same person's other nights, Garmin awake minutes per hour of sleep window: "
+    "%.2f (95%% CI %.2f to %.2f), people %d" % (sc.mean(diffs), lo, hi, len(diffs)))
+
+# ---------- slide 9: survey ----------
+t1 = sc.t1_file()
+rows_ = read_csv(t1)
+dc = sc.date_col(rows_)
+linked = sc.link(rows_, list(good))
+labels = {}
+dic = next((os.path.join(sc.CSV_DIR, f) for f in os.listdir(sc.CSV_DIR) if re.search(r"survey.*dictionary", f, re.I)), None)
+if dic:
+    for d in read_csv(dic):
+        name = next((v for k, v in d.items() if re.search(r"variable", k, re.I)), None)
+        choice = next((v for k, v in d.items() if re.search(r"choice", k, re.I)), "") or ""
+        lab = next((v for k, v in d.items() if re.search(r"field label", k, re.I)), "") or ""
+        if name:
+            labels[name] = (lab, dict((a.strip(), b.strip()) for a, b in (c.split(",", 1) for c in choice.split("|") if "," in c)))
+say("\nSlide 9: T1 survey (%s) vs mean nightly 10th percentile SpO2 in the 30 days after the survey (3+ adequate nights)" % os.path.basename(t1))
+exposure = {}
+for p, r in linked.items():
+    d0 = sc.day(r.get(dc))
+    w = [n["api"]["p10"] for n in good[p] if d0 and d0 <= n["night"] < d0 + timedelta(days=30)]
+    if len(w) >= 3:
+        exposure[p] = sum(w) / len(w)
+say("  matched people: %d" % len(exposure))
+panels = []
+for c in ("sleep6p9pc", "wakeup6p9pb"):
+    if not rows_ or c not in rows_[0]:
+        continue
+    groups = collections.defaultdict(list)
+    for p, x in exposure.items():
+        v = linked[p].get(c)
+        if not missing(v):
+            groups[str(v).strip()].append(x)
+    lab, choices = labels.get(c, (c, {}))
+    say("  %s (%s):" % (c, lab))
+    for a in sorted(groups, key=lambda a: sc.num(a) or 0):
+        v = sorted(groups[a])
+        say("    %s %s: n %s%s" % (a, choices.get(a, ""), show(len(v)),
+                                   ", median %.1f (IQR %.1f to %.1f)" % (pct(v, .5), pct(v, .25), pct(v, .75)) if len(v) >= MIN_SUMMARY else ""))
+    panels.append((c, lab, choices, groups))
+W, H = 760, 60 + 170 * len(panels)
+b = ['<text x="20" y="18" font-size="12">T1 sleep answers vs 10th percentile SpO2 in the following 30 days: median and IQR, answers with 10+ people</text>']
+allv = [x for _, _, _, g_ in panels for v in g_.values() if len(v) >= MIN_SUMMARY for x in (pct(sorted(v), .25), pct(sorted(v), .75))] or [90, 92]
+ya, yb = min(allv) - .5, max(allv) + .5
+for j, (c, lab, choices, groups) in enumerate(panels):
+    y0 = 40 + 170 * j
+    b.append('<text x="20" y="%d" font-size="12" font-weight="bold">%s</text>' % (y0 + 10, fg.esc(lab or c)))
+    keep = [(a, sorted(v)) for a, v in sorted(groups.items(), key=lambda kv: sc.num(kv[0]) or 0) if len(v) >= MIN_SUMMARY]
+    for i, (a, v) in enumerate(keep):
+        x = 240 + i * 130
+        sy = lambda val: y0 + 140 - (val - ya) / (yb - ya) * 110
+        b.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" stroke="#1b7f5a" stroke-width="6"/>' % (x, x, sy(pct(v, .25)), sy(pct(v, .75))))
+        b.append('<circle cx="%d" cy="%.1f" r="6" fill="#fff" stroke="#1b7f5a" stroke-width="2"/>' % (x, sy(pct(v, .5))))
+        b.append('<text x="%d" y="%.1f" font-size="10" text-anchor="middle">%.1f</text>' % (x + 26, sy(pct(v, .5)) + 4, pct(v, .5)))
+        b.append('<text x="%d" y="%d" font-size="10" text-anchor="middle">%s (n %d)</text>' % (x, y0 + 158, fg.esc((choices.get(a) or a)[:22]), len(v)))
+write(os.path.join(EG, "slide9_survey.svg"), svg(W, H, "".join(b)))
+
+# ---------- slide 10 cohort number ----------
+m = six["median"][1]
+say("\nSlide 10 (cohort number): a single night's median SpO2 sits on average %.1f points from the person's other nights "
+    "in the same fortnight (95%% CI %.1f to %.1f, %d people)." % (m[0], m[1], m[2], m[3]))
+write(os.path.join(EG, "results.txt"), "\n".join(res) + "\n")
+
+# ---------- chosen nights: ask Ben ----------
+picks = [x.strip().upper() for x in os.environ.get("SPAIN_PICK", "D,G").split(",") if x.strip()]
+for letter in picks:
+    i = "ABCDEFGH".find(letter)
+    if i < 0 or i >= len(fg.best_pick):
+        print("no candidate", letter)
+        continue
+    p, ns, op, hr, why = fg.best_pick[i]
+    fsvg, usual = fg.fortnight_svg(ns, op)
+    write(os.path.join(ASK, "%s_night.svg" % letter), fg.night_svg(op, hr))
+    write(os.path.join(ASK, "%s_fortnight.svg" % letter), fsvg)
+    write(os.path.join(ASK, "%s_numbers.txt" % letter), "gestational week %d\nmedian / 10th percentile SpO2 %.1f / %.1f\n"
+          "usual 10th percentile (other nights in fortnight) %.1f\ndifference %+.1f\nnights in fortnight %d\n" % (
+              gaw(p, op["night"]), op["api"]["median"], op["api"]["p10"], usual, op["api"]["p10"] - usual, len(ns)))
+    print("%s: %s" % (letter, why.split(":")[0]))  # score only: check it matches the score under the letter on best.html
+print("egress/ (aggregates): %s" % ", ".join(sorted(os.listdir(EG))))
+print("ask_ben/ (participant-level, needs Ben's OK): %s" % ", ".join(sorted(os.listdir(ASK))))
