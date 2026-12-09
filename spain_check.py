@@ -65,12 +65,24 @@ print("api sleep summaries:", show(nights))
 print("sleep summary fields:", ", ".join(sorted(fields)) or "none")
 print("people with sleep SpO2 in the api summaries:", show(with_spo2))
 
-header("SDK signals (first 15 person folders with a garmin/ folder)")
+for sub in ("garmin", "sdk"):
+    pat, sizes = collections.Counter(), []
+    for p in people:
+        for root, _, fs in os.walk(os.path.join(base, p, sub)):
+            for f in fs:
+                pat[re.sub(r"\d+", "#", os.path.relpath(os.path.join(root, f), os.path.join(base, p, sub)))] += 1
+                try:
+                    sizes.append(os.path.getsize(os.path.join(root, f)) / 1e6)
+                except OSError:
+                    pass
+    print("%s/ file patterns: %s | total %.0f MB" % (sub, ", ".join("%s (%s)" % (k, show(v)) for k, v in pat.most_common(8)) or "none", sum(sizes)))
+
+header("SDK signals (first 15 person folders with a %s/ folder)" % sc.SDK_DIR)
 seen, done = collections.Counter(), 0
 for p in people:
     if done >= 15:
         break
-    d = os.path.join(base, p, "garmin")
+    d = os.path.join(base, p, sc.SDK_DIR)
     if not os.path.isdir(d):
         continue
     done += 1
