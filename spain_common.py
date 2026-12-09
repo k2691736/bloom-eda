@@ -5,7 +5,7 @@ and <person>/garmin/*.json (SDK), surveys in <root>/Survey/_csv. Folder and file
 pattern, and can be set with environment variables if the guess is wrong:
   SPAIN_ROOT    default /dataset/GLUCO_CGM
   SPAIN_GARMIN  Garmin folder name under SPAIN_ROOT (default: first folder with "garmin" in its name, not BYOD)
-  SPAIN_T1      T1 survey csv path (default: file in Survey/_csv with "T1" and "survey" in its name, not partner)
+  SPAIN_T1      T1 survey csv path (default: "T1 ... survey" file, else Pregnant_participants_<earliest window>_weeks.csv)
   SPAIN_SDK_DIR SDK subfolder in each person folder (default garmin: one file per signal, *_spo2.json)
   SPAIN_SPO2    api | sdk | auto (default auto = the source with more adequate nights)
 All scripts only read and print. Counts under 5 print as "<5"; medians and CIs need 10+ people.
@@ -45,7 +45,13 @@ def t1_file():
     hits = [f for f in files if re.search(r"(^|[^0-9])T1([^0-9]|$)", os.path.basename(f), re.I)
             and re.search(r"survey|questionnaire", os.path.basename(f), re.I)
             and not re.search(r"partner", os.path.basename(f), re.I)]
-    return hits[0] if hits else None
+    if hits:
+        return hits[0]
+    # GLUCO_CGM names files by window: Pregnant_participants_9+0_to_15+6_weeks.csv = T1 (earliest pregnancy window)
+    preg = [f for f in files if re.search(r"pregnant", os.path.basename(f), re.I) and re.search(r"weeks", os.path.basename(f), re.I)
+            and not re.search(r"partner|postpartum", os.path.basename(f), re.I)]
+    first_week = lambda f: int(re.search(r"(\d+)\+", os.path.basename(f)).group(1)) if re.search(r"(\d+)\+", os.path.basename(f)) else 99
+    return min(preg, key=first_week) if preg else None
 
 
 def study_file():
