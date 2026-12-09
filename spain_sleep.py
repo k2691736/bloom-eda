@@ -196,7 +196,10 @@ else:
     pick = [c.strip() for c in os.environ.get("SPAIN_SLEEP_COLS", "").split(",") if c.strip()]
     if not pick:
         pick = [c for c in cols if re.search(r"sleep|sue", c, re.I) and re.search(r"qual|calid|awak|wake|despert|disturb", c, re.I)]
-        pick = [c for c in pick if 1 < len({r[c] for r in rows if not missing(r[c])}) <= 10][:4]
+        if not pick:  # GLUCO_CGM names (wakeup6p9pb, sleep6p9pc ...): any sleep-like column with few answer options
+            pick = [c for c in cols if re.search(r"sleep|sue|wake|awak|despert|nap", c, re.I) and not re.search(r"time|hora", c, re.I)
+                    and not any(":" in str(r[c]) for r in rows)]  # clock times are not answer groups
+        pick = [c for c in pick if 1 < len({r[c] for r in rows if not missing(r[c])}) <= 10][:6]
     linked = sc.link(rows, list(good))
     print("survey date column: %s | T1 rows: %s | linked to people with adequate SpO2 nights: %s" % (dc, show(len(rows)), show(len(linked))))
     print("sleep columns used (set SPAIN_SLEEP_COLS to change):", ", ".join(pick) or "none found")

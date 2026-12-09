@@ -96,6 +96,19 @@ if t1:
         print("sleep-like columns:", ", ".join(c for c in cols if re.search(r"sleep|sue|awak|wake|despert|insom|nap|snor|ronq|apne", c, re.I)) or "none")
         print("gestation-like columns:", ", ".join(c for c in cols if re.search(r"gest|preg|semana|embara", c, re.I)) or "none")
         print("date-like columns:", ", ".join(c for c in cols if re.search(r"date|complet|fecha", c, re.I)) or "none")
+        dic = next((os.path.join(sc.CSV_DIR, f) for f in os.listdir(sc.CSV_DIR) if re.search(r"survey.*dictionary", f, re.I)), None)
+        want = [c for c in cols if re.search(r"sleep|sue|awak|wake|despert|insom|nap|snor|ronq|apne|gest|preg|semana|embara", c, re.I)]
+        if dic:
+            drows = read_csv(dic)
+            fcol = next((c for c in (drows[0] if drows else []) if re.search(r"variable|field", c, re.I) and re.search(r"name", c, re.I)), None) or (list(drows[0])[0] if drows else None)
+            print("data dictionary rows for those columns (%s):" % os.path.basename(dic))
+            for d in drows:
+                if fcol and d.get(fcol) in want:
+                    print("  " + " | ".join("%s: %s" % (k, re.sub(r"\s+", " ", str(v))[:120]) for k, v in d.items()
+                                            if v and re.search(r"name|label|choice|type|valid|note", k, re.I))[:600])
+        for c in want:  # answer shapes only (digits hidden), to see the format
+            shapes = collections.Counter(sc.mask(r[c])[:20] for r in rows if not sc.missing(r[c]))
+            print("  %s value shapes: %s" % (c, ", ".join("%s (%s)" % (k, show(v)) for k, v in shapes.most_common(6))))
     except (OSError, PermissionError) as e:
         print("cannot read:", type(e).__name__)
 anchor, label = sc.gestation_anchor(people)

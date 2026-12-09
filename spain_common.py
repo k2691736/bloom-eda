@@ -285,8 +285,26 @@ def num(v):
         return None
 
 
+def ga_days(v, d0):
+    """Gestational days on date d0 from one survey value: weeks (12 or 12.4), "12+3", or a date
+    (a date after d0 = due date, before d0 = first day of last period). None if it does not fit 4-42 weeks."""
+    t = str(v or "").strip()
+    m = re.match(r"^(\d{1,2})\s*\+\s*(\d)$", t)
+    if m:
+        g = int(m.group(1)) * 7 + int(m.group(2))
+    elif num(t) is not None:
+        g = num(t) * 7
+    elif day(t):
+        dd = (day(t) - d0).days
+        g = 280 - dd if dd > 0 else -dd
+    else:
+        return None
+    return g if 28 <= g <= 294 else None
+
+
 def gestation_anchor(ids):
-    """{person: (date, gestational days on that date)} from the T1 survey, else study-data. Plus a label."""
+    """{person: (date, gestational days on that date)} from the T1 survey, else study data. Plus a label.
+    Tries every gestation-like column and keeps the one that gives the most people a plausible value."""
     for label, path in (("T1 survey", t1_file()), ("study data", study_file())):
         if not path:
             continue
@@ -295,20 +313,27 @@ def gestation_anchor(ids):
         except (OSError, PermissionError):
             continue
         cols = list(rows[0]) if rows else []
-        gest = [c for c in cols if re.search(r"gest|preg|semana|embara", c, re.I)]
-        wk = next((c for c in gest if re.search(r"week|wk|seman", c, re.I)), None)
+        gest = [c for c in cols if re.search(r"gest|preg|semana|embara|lmp|due|edd|fur|fpp", c, re.I)]
         dy = next((c for c in gest if re.search(r"day|dia", c, re.I)), None)
         dc = (next((c for c in cols if re.search(r"creation", c, re.I)), None) if label == "study data" else None) or date_col(rows)
-        if not wk or not dc:
+        if not dc:
             continue
-        out = {}
-        for p, r in link(rows, ids).items():
-            w, d0 = num(r.get(wk)), day(r.get(dc))
-            if w is None or not d0 or not 4 <= w <= 42:
+        linked = link(rows, ids)
+        best = ({}, None)
+        for c in gest:
+            if c == dy:
                 continue
-            out[p] = (d0, w * 7 + ((num(r.get(dy)) or 0) if dy else 0))
-        if out:
-            return out, "%s (weeks %s, days %s, date %s)" % (label, wk, dy, dc)
+            out = {}
+            for p, r in linked.items():
+                d0 = day(r.get(dc))
+                g = ga_days(r.get(c), d0) if d0 else None
+                if g is not None:
+                    extra = num(r.get(dy)) if dy and num(r.get(c)) is not None and float(num(r.get(c))).is_integer() else 0
+                    out[p] = (d0, g + (extra or 0))
+            if len(out) > len(best[0]):
+                best = (out, c)
+        if best[0]:
+            return best[0], "%s (column %s, date %s)" % (label, best[1], dc)
     return {}, None
 
 
