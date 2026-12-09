@@ -236,7 +236,7 @@ write(os.path.join(EG, "results.txt"), "\n".join(res) + "\n")
 sdk_check = {}  # (person, pattern) -> (files, records, days from the night to the nearest record, unreadable time shapes)
 
 
-def sdk_values(p, name_pat, keys, t0, t1):
+def sdk_values(p, name_pat, keys, t0, t1, whole=False):
     """(epoch s, value) from SDK files whose name matches name_pat, inside t0..t1. Only this person's files are opened."""
     out, nfiles, nrec, nearest, bad = [], 0, 0, None, collections.Counter()
     base = os.path.join(sc.garmin_dir(), p)
@@ -260,13 +260,37 @@ def sdk_values(p, name_pat, keys, t0, t1):
                         d = 0 if t0 <= t <= t1 else min(abs(t - t0), abs(t - t1)) / 86400
                         nearest = d if nearest is None else min(nearest, d)
                         if t0 - 1800 <= t <= t1 + 1800:
-                            out.append((t, r.get(vk)))
+                            out.append((t, r if whole else r.get(vk)))
     sdk_check[(p, name_pat)] = (nfiles, nrec, nearest, bad)
     return sorted(out, key=lambda x: x[0])
 
 
-def with_movement(n, night_svg, act, wrist):
-    """Night figure plus a movement panel (actigraphy energy) and grey shading where the watch reports off-wrist."""
+def movement_minutes(recs, n, letter):
+    """Per-minute movement from actigraphy records (dicts). Tries zero crossings and total energy; a measure that
+    almost never goes down is a running total, so its differences are used. Prints the spread of each (values only)."""
+    best = None
+    for key in ("zeroCrossingCount", "totalEnergy"):
+        pts = sorted((t, r.get(key)) for t, r in recs if isinstance(r.get(key), (int, float)) and n["t0"] <= t <= n["t1"])
+        if len(pts) < 2:
+            continue
+        ups = sum(b[1] >= a[1] for a, b in zip(pts, pts[1:])) / (len(pts) - 1)
+        cumulative = ups > .95 and pts[-1][1] > pts[0][1]
+        if cumulative:
+            pts = [(b[0], max(b[1] - a[1], 0)) for a, b in zip(pts, pts[1:])]
+        bins = collections.Counter()
+        for t, v in pts:
+            bins[int(t // 60)] += v
+        vals = sorted(bins.values())
+        print("%s: %s per minute%s: min %.0f, median %.0f, 95th %.0f, max %.0f" % (
+            letter, key, " (running total, differenced)" if cumulative else "", vals[0], pct(vals, .5), pct(vals, .95), vals[-1]))
+        spread = pct(vals, .95) - vals[0]
+        if best is None or spread > best[0]:
+            best = (spread, key + (" (differenced)" if cumulative else ""), bins, max(pct(vals, .95), vals[-1] * .1))
+    return best
+
+
+def with_movement(n, night_svg, mv, wrist):
+    """Night figure plus a movement panel and grey shading where the watch reports off-wrist."""
     w, off = 760, n["off"]
     from datetime import datetime as dt
     clock = lambda t: dt.utcfromtimestamp(t + off)
@@ -275,24 +299,20 @@ def with_movement(n, night_svg, act, wrist):
     hours = int((n["t1"] - x0) // 3600) + 2
     x1 = x0 + 3600 * (hours - 1)
     sx = lambda t: 44 + (t - x0) / (x1 - x0) * (w - 54)
-    g = ['<text x="44" y="12" font-size="11" fill="#444">movement (SDK actigraphy, zero crossings per minute; top = busiest 5%% of minutes); grey = watch reports off wrist</text>']
-    bins = collections.Counter()  # per-minute sum: epochs are seconds apart, so single epochs overlap at this width
-    for t, v in act:
-        if isinstance(v, (int, float)) and n["t0"] <= t <= n["t1"]:
-            bins[int(t // 60)] += v
-    vals = sorted(bins.values())
-    top = pct(vals, .95) if vals else 1
-    for m, v in sorted(bins.items()):
-        h = 60 * min(v / top, 1) if top else 0
-        g.append('<rect x="%.1f" y="%.1f" width="1.5" height="%.1f" fill="#555"/>' % (sx(m * 60), 80 - h, h))
+    label = mv[1] if mv else "none"
+    g = ['<text x="44" y="12" font-size="11" fill="#444">movement per minute (SDK actigraphy, %s; top = busiest 5%% of minutes); grey = watch reports off wrist</text>' % label]
+    if mv and mv[3] > 0:
+        for m, v in sorted(mv[2].items()):
+            h = 60 * min(v / mv[3], 1)
+            g.append('<rect x="%.1f" y="%.1f" width="1.5" height="%.1f" fill="#555"/>' % (sx(m * 60), 80 - h, h))
+    else:
+        g.append('<text x="44" y="50" font-size="12" fill="#888">no varying SDK movement for this night</text>')
     for (t, v), nxt in zip(wrist, wrist[1:] + [(n["t1"], None)]):
         if re.search(r"off|not|remov", str(v), re.I) and n["t0"] <= t <= n["t1"]:
             g.append('<rect x="%.1f" y="18" width="%.1f" height="62" fill="#999" fill-opacity=".35"/>' % (sx(t), max(sx(min(nxt[0], n["t1"])) - sx(t), 1)))
-    if not vals:
-        g.append('<text x="44" y="50" font-size="12" fill="#888">no SDK actigraphy for this night</text>')
     g.append('<line x1="44" x2="%d" y1="80" y2="80" stroke="#888"/>' % (w - 10))
     return '<svg width="%d" height="430" xmlns="http://www.w3.org/2000/svg" font-family="sans-serif">%s<g transform="translate(0,340)">%s</g></svg>' % (
-        w, night_svg.replace("<svg ", "<svg x=\"0\" y=\"0\" ", 1), "".join(g))
+        w, night_svg.replace("<svg ", '<svg x="0" y="0" ', 1), "".join(g))
 
 
 # ---------- chosen nights: ask Ben ----------
@@ -304,12 +324,9 @@ for letter in picks:
         continue
     p, ns, op, hr, why = fg.best_pick[i]
     fsvg, usual = fg.fortnight_svg(ns, op)
-    act = sdk_values(p, r"actigraphy", ("zeroCrossingCount", "totalEnergy"), op["t0"], op["t1"])
-    av = sorted(v for _, v in act if isinstance(v, (int, float)))
-    if av:  # value spread only, to check the movement scale
-        print("%s: zero crossings per epoch: min %s, median %s, 95th %s, max %s" % (letter, av[0], pct(av, .5), pct(av, .95), av[-1]))
+    act = sdk_values(p, r"actigraphy", ("zeroCrossingCount", "totalEnergy"), op["t0"], op["t1"], whole=True)
     wrist = sdk_values(p, r"wristStatus", ("status",), op["t0"], op["t1"])
-    write(os.path.join(ASK, "%s_night.svg" % letter), with_movement(op, fg.night_svg(op, hr), act, wrist))
+    write(os.path.join(ASK, "%s_night.svg" % letter), with_movement(op, fg.night_svg(op, hr), movement_minutes(act, op, letter), wrist))
     print("%s: actigraphy epochs %d, wrist-status records %d, status values %s" % (
         letter, len(act), len(wrist), sorted({str(v) for _, v in wrist})[:6]))
     for pat in ("actigraphy", "wristStatus"):
