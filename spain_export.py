@@ -3,7 +3,8 @@
 egress/    aggregate figures and numbers only (counts under 5 hidden, medians and CIs for 10+ people):
            slide3_people_per_week.svg, slide6_one_vs_several_nights.svg, slide7_change_over_pregnancy.svg,
            slide9_survey.svg, results.txt (all numbers, incl. slide 8 and the cohort number for slide 10)
-ask_ben/   the chosen opening nights (SPAIN_PICK, default D,G = letters on best.html): night and fortnight
+ask_ben/   the chosen opening nights (SPAIN_PICK, default D,G = letters on best.html): night (with SDK movement and
+           off-wrist shading, slide 4) and fortnight
            figures and their numbers. PARTICIPANT-LEVEL: only with Ben's explicit approval, never by default.
 
 Rebuilds the spain_figs pages first, so the letters match best.html from the same data.
@@ -231,6 +232,54 @@ say("\nSlide 10 (cohort number): a single night's median SpO2 sits on average %.
     "in the same fortnight (95%% CI %.1f to %.1f, %d people)." % (m[0], m[1], m[2], m[3]))
 write(os.path.join(EG, "results.txt"), "\n".join(res) + "\n")
 
+# ---------- slide 4 movement: SDK actigraphy and wrist status, chosen people only ----------
+def sdk_values(p, name_pat, keys, t0, t1):
+    """(epoch s, value) from SDK files whose name matches name_pat, inside t0..t1. Only this person's files are opened."""
+    out = []
+    base = os.path.join(sc.garmin_dir(), p)
+    for sub in sc.SDK_DIRS:
+        for root, _, fs in os.walk(os.path.join(base, sub)):
+            for f in fs:
+                if not f.endswith(".json") or not re.search(name_pat, f, re.I):
+                    continue
+                for sig, tk, recs in sc.series(sc.unwrap(sc.load_json(os.path.join(root, f))), name_pat):
+                    vk = next((k for k in keys if k in recs[0]), None)
+                    if not vk:
+                        continue
+                    for r in recs:
+                        t = sc.to_epoch(r.get(tk))
+                        if t is not None and t0 - 1800 <= t <= t1 + 1800:
+                            out.append((t, r.get(vk)))
+    return sorted(out, key=lambda x: x[0])
+
+
+def with_movement(n, night_svg, act, wrist):
+    """Night figure plus a movement panel (actigraphy energy) and grey shading where the watch reports off-wrist."""
+    w, off = 760, n["off"]
+    from datetime import datetime as dt
+    clock = lambda t: dt.utcfromtimestamp(t + off)
+    start = clock(n["t0"]).replace(minute=0, second=0)
+    x0 = (start - dt(1970, 1, 1)).total_seconds() - off
+    hours = int((n["t1"] - x0) // 3600) + 2
+    x1 = x0 + 3600 * (hours - 1)
+    sx = lambda t: 44 + (t - x0) / (x1 - x0) * (w - 54)
+    g = ['<text x="44" y="12" font-size="11" fill="#444">movement (SDK actigraphy, total energy per epoch); grey = watch reports off wrist</text>']
+    vals = [v for _, v in act if isinstance(v, (int, float))]
+    top = max(vals) if vals else 1
+    for t, v in act:
+        if isinstance(v, (int, float)) and n["t0"] <= t <= n["t1"]:
+            h = 60 * v / top if top else 0
+            g.append('<rect x="%.1f" y="%.1f" width="1.5" height="%.1f" fill="#555"/>' % (sx(t), 80 - h, h))
+    for (t, v), nxt in zip(wrist, wrist[1:] + [(n["t1"], None)]):
+        if re.search(r"off|not|remov", str(v), re.I) and n["t0"] <= t <= n["t1"]:
+            g.append('<rect x="%.1f" y="18" width="%.1f" height="62" fill="#999" fill-opacity=".35"/>' % (sx(t), max(sx(min(nxt[0], n["t1"])) - sx(t), 1)))
+    if not vals:
+        g.append('<text x="44" y="50" font-size="12" fill="#888">no SDK actigraphy for this night</text>')
+    g.append('<line x1="44" x2="%d" y1="80" y2="80" stroke="#888"/>' % (w - 10))
+    return '<svg width="%d" height="430" xmlns="http://www.w3.org/2000/svg" font-family="sans-serif">%s<g transform="translate(0,340)">%s</g></svg>' % (
+        w, night_svg.replace("<svg ", "<svg x=\"0\" y=\"0\" ", 1), "".join(g))
+
+
 # ---------- chosen nights: ask Ben ----------
 picks = [x.strip().upper() for x in os.environ.get("SPAIN_PICK", "D,G").split(",") if x.strip()]
 for letter in picks:
@@ -240,7 +289,11 @@ for letter in picks:
         continue
     p, ns, op, hr, why = fg.best_pick[i]
     fsvg, usual = fg.fortnight_svg(ns, op)
-    write(os.path.join(ASK, "%s_night.svg" % letter), fg.night_svg(op, hr))
+    act = sdk_values(p, r"actigraphy", ("totalEnergy", "zeroCrossingCount"), op["t0"], op["t1"])
+    wrist = sdk_values(p, r"wristStatus", ("status",), op["t0"], op["t1"])
+    write(os.path.join(ASK, "%s_night.svg" % letter), with_movement(op, fg.night_svg(op, hr), act, wrist))
+    print("%s: actigraphy epochs %d, wrist-status records %d, status values %s" % (
+        letter, len(act), len(wrist), sorted({str(v) for _, v in wrist})[:6]))
     write(os.path.join(ASK, "%s_fortnight.svg" % letter), fsvg)
     write(os.path.join(ASK, "%s_numbers.txt" % letter), "gestational week %d\nmedian / 10th percentile SpO2 %.1f / %.1f\n"
           "usual 10th percentile (other nights in fortnight) %.1f\ndifference %+.1f\nnights in fortnight %d\n" % (
