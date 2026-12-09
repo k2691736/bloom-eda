@@ -65,39 +65,21 @@ print("api sleep summaries:", show(nights))
 print("sleep summary fields:", ", ".join(sorted(fields)) or "none")
 print("people with sleep SpO2 in the api summaries:", show(with_spo2))
 
+# file names in garmin/ and sdk/ (first 5 person folders that have them; ids and dates hidden; a full walk is too slow)
 for sub in ("garmin", "sdk"):
-    pat, sizes = collections.Counter(), []
+    ends, tops, n = collections.Counter(), collections.Counter(), 0
     for p in people:
-        for root, _, fs in os.walk(os.path.join(base, p, sub)):
-            for f in fs:
-                pat[re.sub(r"\d+", "#", os.path.relpath(os.path.join(root, f), os.path.join(base, p, sub)))] += 1
-                try:
-                    sizes.append(os.path.getsize(os.path.join(root, f)) / 1e6)
-                except OSError:
-                    pass
-    print("%s/ file patterns: %s | total %.0f MB" % (sub, ", ".join("%s (%s)" % (k, show(v)) for k, v in pat.most_common(8)) or "none", sum(sizes)))
-
-header("SDK signals (first 15 person folders with a %s/ folder)" % sc.SDK_DIR)
-seen, done = collections.Counter(), 0
-for p in people:
-    if done >= 15:
-        break
-    d = os.path.join(base, p, sc.SDK_DIR)
-    if not os.path.isdir(d):
-        continue
-    done += 1
-    for root, _, fs in os.walk(d):  # os.walk skips folders that do not open
-        for f in fs[:40]:
-            if not f.endswith(".json"):
-                continue
-            obj = sc.unwrap(sc.load_json(os.path.join(root, f)))
-            for sig, tk, recs in sc.series(obj, "(unnamed)"):
-                seen[(sig, tk, ", ".join(sorted(recs[0].keys()))[:160])] += 1
-for (sig, tk, keys), n in sorted(seen.items()):
-    flag = "  <- SpO2 value key: %s" % sc.value_key({k: 0 for k in keys.split(", ")}, tk) if sc.SPO2_KEY.search(sig) else ""
-    print("  %s | time %s | %s (%s lists)%s" % (sig, tk, keys, show(n), flag))
-if not seen:
-    print("  no timed SDK records found")
+        d = os.path.join(base, p, sub)
+        if not os.path.isdir(d):
+            continue
+        n += 1
+        tops.update(re.sub(r"\d+", "#", x) for x in os.listdir(d))
+        for root, _, fs in os.walk(d):
+            ends.update(re.sub(r"^.*?_([A-Za-z][A-Za-z0-9]*)\.json$", r"*_\1.json", re.sub(r"\d+", "#", f)) for f in fs)
+        if n >= 5:
+            break
+    print("%s/ top level: %s" % (sub, ", ".join("%s (%d)" % kv for kv in tops.most_common(6)) or "none"))
+    print("%s/ file name endings: %s" % (sub, ", ".join("%s (%d)" % kv for kv in ends.most_common(15)) or "none"))
 
 header("Surveys in " + sc.CSV_DIR)
 try:
@@ -118,3 +100,26 @@ if t1:
         print("cannot read:", type(e).__name__)
 anchor, label = sc.gestation_anchor(people)
 print("gestation anchor:", label or "none found (analysis will use weeks since first night)", "| people with it:", show(len(anchor)))
+
+header("SDK signals (first 3 person folders with a %s/ folder)" % sc.SDK_DIR)
+seen, done = collections.Counter(), 0
+for p in people:
+    if done >= 3:
+        break
+    d = os.path.join(base, p, sc.SDK_DIR)
+    if not os.path.isdir(d):
+        continue
+    done += 1
+    for root, _, fs in os.walk(d):  # os.walk skips folders that do not open
+        for f in fs[:40]:
+            if not f.endswith(".json") or not sc.SPO2_KEY.search(f) and len(fs) > 40:
+                continue
+            obj = sc.unwrap(sc.load_json(os.path.join(root, f)))
+            for sig, tk, recs in sc.series(obj, "(unnamed)"):
+                seen[(sig, tk, ", ".join(sorted(recs[0].keys()))[:160])] += 1
+for (sig, tk, keys), n in sorted(seen.items()):
+    flag = "  <- SpO2 value key: %s" % sc.value_key({k: 0 for k in keys.split(", ")}, tk) if sc.SPO2_KEY.search(sig) else ""
+    print("  %s | time %s | %s (%s lists)%s" % (sig, tk, keys, show(n), flag))
+if not seen:
+    print("  no timed SDK records found")
+
