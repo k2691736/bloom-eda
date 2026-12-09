@@ -121,7 +121,8 @@ def night_from_api(r):
     night = (start_local + timedelta(seconds=span / 2) - timedelta(hours=18)).date()
     api = sorted((t0 + o, v) for o, v in spo2_offsets(r).items())
     return {"night": night, "t0": t0, "t1": t0 + span, "tst_h": tst, "span_h": span / 3600,
-            "awake_min_per_h": (awake / 60) / (span / 3600) if span else None, "api_spo2": api, "sdk_spo2": []}
+            "awake_min_per_h": (awake / 60) / (span / 3600) if span else None, "api_spo2": api, "sdk_spo2": [],
+            "off": off, "levels": r.get("sleepLevelsMap") or {}}
 
 
 # ---------- Garmin SDK ----------
