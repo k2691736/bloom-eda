@@ -284,14 +284,18 @@ def movement_minutes(recs, n, letter):
             continue
         steps = [b[1] - a[1] for a, b in zip(mins, mins[1:])]
         cumulative = sum(d >= 0 for d in steps) / len(steps) > .9 and mins[-1][1] > mins[0][1]
-        bins = {b[0]: max(b[1] - a[1], 0) for a, b in zip(mins, mins[1:])} if cumulative else dict(mins)
+        if cumulative:
+            bins = {b[0]: max(b[1] - a[1], 0) for a, b in zip(mins, mins[1:])}
+        else:  # a level with a large constant floor (e.g. energy including gravity): movement = rise above the night's 5th percentile
+            floor = pct(sorted(v for _, v in mins), .05)
+            bins = {m: max(v - floor, 0) for m, v in mins}
         vals = sorted(bins.values())
         print("%s: %s per minute%s: min %.0f, median %.0f, 95th %.0f, max %.0f" % (
             letter, key, " (running total, differenced)" if cumulative else "", vals[0], pct(vals, .5), pct(vals, .95), vals[-1]))
         lo, hi = vals[0], pct(vals, .95)
         spread = (hi - lo) / (abs(hi) + abs(lo) + 1e-9)  # relative spread, so a big constant does not win
         if hi > lo and (best is None or spread > best[0]):
-            best = (spread, key + (" increase" if cumulative else ""), bins, hi)
+            best = (spread, key + (" increase" if cumulative else " above night's floor"), bins, pct(sorted(bins.values()), .95) or hi)
     return best
 
 
