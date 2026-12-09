@@ -21,6 +21,7 @@ SPO2_LO, SPO2_HI = 70, 100    # readings outside this range are dropped as artef
 MIN_SPO2_H = 4                # adequate SpO2 night: readings cover 4+ h of the sleep window ...
 MIN_SPO2_READINGS = 20        # ... and 20+ readings
 SPO2_KEY = re.compile(r"spo2|pulse.?ox|oxygen|saturation", re.I)
+closed = []  # person folders that did not open in the last load_people()
 TIME_KEYS = ("timestamp", "startTimestamp", "time", "startTime", "startTimeInSeconds", "timestampInSeconds")
 
 
@@ -225,8 +226,12 @@ def load_people(sdk=True, fields=None, seen=None):
     people = {}
     if not base or not os.path.isdir(base):
         return people
+    closed[:] = []
     for p in subdirs(base):
         d = os.path.join(base, p)
+        if not os.access(d, os.R_OK | os.X_OK):
+            closed.append(p)
+            continue
         nights = {}
         for r in api_sleeps(d, fields):
             try:

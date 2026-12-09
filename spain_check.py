@@ -40,13 +40,17 @@ if base and os.path.isdir(base):
         print("cannot list:", type(e).__name__)
 print("person folders:", show(len(people)), "| name pattern:", ", ".join(
     "%s (%s)" % (k, show(v)) for k, v in collections.Counter(re.sub(r"\d", "#", p) for p in people).most_common(3)))
-inner, api_types = collections.Counter(), collections.Counter()
+inner, api_types, closed = collections.Counter(), collections.Counter(), []
 for p in people:
     d = os.path.join(base, p)
-    for x in os.listdir(d):
-        inner[x] += 1
-    if os.path.isdir(os.path.join(d, "api")):
-        api_types.update(os.listdir(os.path.join(d, "api")))
+    try:
+        inner.update(os.listdir(d))
+        if os.path.isdir(os.path.join(d, "api")):
+            api_types.update(os.listdir(os.path.join(d, "api")))
+    except OSError:
+        closed.append(p)
+print("person folders that do not open (skipped):", len(closed))
+people = [p for p in people if p not in closed]
 print("inside person folders:", ", ".join("%s (%s)" % (k, show(v)) for k, v in inner.most_common(8)))
 print("api types:", ", ".join("%s (%s)" % (k, show(v)) for k, v in sorted(api_types.items())))
 
@@ -70,7 +74,7 @@ for p in people:
     if not os.path.isdir(d):
         continue
     done += 1
-    for root, _, fs in os.walk(d):
+    for root, _, fs in os.walk(d):  # os.walk skips folders that do not open
         for f in fs[:40]:
             if not f.endswith(".json"):
                 continue

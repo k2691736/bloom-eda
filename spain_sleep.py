@@ -52,6 +52,7 @@ anchor, anchor_label = sc.gestation_anchor(list(people))
 # ---------- 0. coverage ----------
 header("0. Coverage")
 nights_all = [n for v in people.values() for n in v]
+print("person folders that do not open (skipped): %d" % len(sc.closed))
 print("people with valid API sleep nights: %s | nights: %s" % (show(len(people)), show(len(nights_all))))
 print("nights per person:", summ([len(v) for v in people.values()], 0))
 counts = {}
