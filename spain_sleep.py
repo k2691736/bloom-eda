@@ -84,8 +84,18 @@ def week_of(p, night):
     return (night - people[p][0]["night"]).days // 7
 
 
+def fortnight(p, night):  # within-person grouping only, so people without a gestation date can use follow-up weeks
+    return week_of(p, night) // 2
+
+
+# gestational-week sections use only people with a gestation date (mixing in follow-up weeks would blur the scale)
+on_scale = [p for p in people if p in anchor] if anchor else list(people)
+if anchor:
+    print("people with a gestation date: %s | without (left out of gestational-week tables): %s" % (
+        show(len(on_scale)), show(len(people) - len(on_scale))))
 ga_people = collections.defaultdict(lambda: [set(), set()])
-for p, v in people.items():
+for p in on_scale:
+    v = people[p]
     for n in v:
         w = week_of(p, n["night"])
         ga_people[w][0].add(p)
@@ -107,7 +117,7 @@ for metric in ("p10", "median"):
     for p, v in good.items():
         by_f = collections.defaultdict(list)
         for n in v:
-            by_f[week_of(p, n["night"]) // 2].append(n[SRC][metric])
+            by_f[fortnight(p, n["night"])].append(n[SRC][metric])
         for vals in by_f.values():
             if len(vals) < FORTNIGHT_MIN:
                 continue
@@ -130,7 +140,7 @@ for metric in ("p10", "median"):
     for p, v in good.items():
         by_f = collections.defaultdict(list)
         for n in v:
-            by_f[week_of(p, n["night"]) // 2].append(n[SRC][metric])
+            by_f[fortnight(p, n["night"])].append(n[SRC][metric])
         groups += [g for g in by_f.values() if len(g) >= 3]
     if len(groups) >= MIN_SUMMARY and len(good) >= MIN_SUMMARY:
         N, k = sum(map(len, groups)), len(groups)
@@ -149,6 +159,8 @@ header("2. Change over %s (P10 and median SpO2)" % ("pregnancy (gestational week
 for metric in ("p10", "median"):
     pts = {}
     for p, v in good.items():
+        if p not in on_scale:
+            continue
         wk = collections.defaultdict(list)
         for n in v:
             wk[week_of(p, n["night"])].append(n[SRC][metric])
@@ -182,7 +194,7 @@ for metric in ("p10", "median"):
         print("    %3d: %s | %s" % (w, show(len(s)), fmt(pct(s, .5)) if len(s) >= MIN_SUMMARY else "-"))
 
 # ---------- 3. survey ----------
-header("3. T1 sleep answers vs P10 SpO2 in the %d days before the survey" % SURVEY_DAYS)
+header("3. T1 sleep answers vs P10 SpO2, %d days before and %d days after the survey" % (SURVEY_DAYS, SURVEY_DAYS))
 t1 = sc.t1_file()
 try:
     rows = read_csv(t1) if t1 else []
@@ -203,33 +215,34 @@ else:
     linked = sc.link(rows, list(good))
     print("survey date column: %s | T1 rows: %s | linked to people with adequate SpO2 nights: %s" % (dc, show(len(rows)), show(len(linked))))
     print("sleep columns used (set SPAIN_SLEEP_COLS to change):", ", ".join(pick) or "none found")
-    exposure = {}
-    for p, r in linked.items():
-        d0 = sc.day(r.get(dc)) if dc else None
-        if not d0:
-            continue
-        w = [n[SRC]["p10"] for n in good[p] if d0 - timedelta(days=SURVEY_DAYS) <= n["night"] < d0]
-        if len(w) >= SURVEY_MIN_NIGHTS:
-            exposure[p] = sum(w) / len(w)
-    print("matched sample (%d+ adequate nights in the %d days before the survey): %s" % (SURVEY_MIN_NIGHTS, SURVEY_DAYS, show(len(exposure))))
-    for c in pick:
-        groups = collections.defaultdict(list)
-        for p, x in exposure.items():
-            v = linked[p].get(c)
-            if not missing(v):
-                groups[str(v).strip()].append(x)
-        print("\n  [%s] answer: people | P10 SpO2" % c)
-        for a in sorted(groups, key=lambda a: (sc.num(a) is None, sc.num(a) or 0, a)):
-            print("    %s: %s" % (re.sub(r"\d{4,}", "#", a)[:40], summ(groups[a], 1)))
-        pairs = [(sc.num(linked[p].get(c)), x) for p, x in exposure.items() if sc.num(linked[p].get(c)) is not None]
-        if len(pairs) >= MIN_SUMMARY:
-            rank = lambda v: {x: sum(1 for y in v if y < x) + (sum(1 for y in v if y == x) + 1) / 2 for x in v}
-            ra, rb = rank([a for a, _ in pairs]), rank([b for _, b in pairs])
-            xs, ys = [ra[a] for a, _ in pairs], [rb[b] for _, b in pairs]
-            mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
-            num_ = sum((a - mx) * (b - my) for a, b in zip(xs, ys))
-            den = (sum((a - mx) ** 2 for a in xs) * sum((b - my) ** 2 for b in ys)) ** .5
-            print("    Spearman rho (answer code vs P10): %s, n %d" % (fmt(num_ / den if den else None), len(pairs)))
+    for when, lo, hi in (("before", -SURVEY_DAYS, 0), ("after", 0, SURVEY_DAYS)):
+        exposure = {}
+        for p, r in linked.items():
+            d0 = sc.day(r.get(dc)) if dc else None
+            if not d0:
+                continue
+            w = [n[SRC]["p10"] for n in good[p] if d0 + timedelta(days=lo) <= n["night"] < d0 + timedelta(days=hi)]
+            if len(w) >= SURVEY_MIN_NIGHTS:
+                exposure[p] = sum(w) / len(w)
+        print("\n [%s] matched sample (%d+ adequate nights in the %d days %s the survey): %s" % (when.upper(), SURVEY_MIN_NIGHTS, SURVEY_DAYS, when, show(len(exposure))))
+        for c in pick:
+            groups = collections.defaultdict(list)
+            for p, x in exposure.items():
+                v = linked[p].get(c)
+                if not missing(v):
+                    groups[str(v).strip()].append(x)
+            print("\n  [%s] answer: people | P10 SpO2" % c)
+            for a in sorted(groups, key=lambda a: (sc.num(a) is None, sc.num(a) or 0, a)):
+                print("    %s: %s" % (re.sub(r"\d{4,}", "#", a)[:40], summ(groups[a], 1)))
+            pairs = [(sc.num(linked[p].get(c)), x) for p, x in exposure.items() if sc.num(linked[p].get(c)) is not None]
+            if len(pairs) >= MIN_SUMMARY:
+                rank = lambda v: {x: sum(1 for y in v if y < x) + (sum(1 for y in v if y == x) + 1) / 2 for x in v}
+                ra, rb = rank([a for a, _ in pairs]), rank([b for _, b in pairs])
+                xs, ys = [ra[a] for a, _ in pairs], [rb[b] for _, b in pairs]
+                mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+                num_ = sum((a - mx) * (b - my) for a, b in zip(xs, ys))
+                den = (sum((a - mx) ** 2 for a in xs) * sum((b - my) ** 2 for b in ys)) ** .5
+                print("    Spearman rho (answer code vs P10): %s, n %d" % (fmt(num_ / den if den else None), len(pairs)))
 
 # ---------- 4. lower-oxygen nights ----------
 header("4. Lower-oxygen nights vs the same person's other nights: Garmin awake min per hour of sleep window")
