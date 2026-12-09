@@ -75,6 +75,22 @@ def polyline(pts, sx, sy, colour, gap_s, width=1.5):
 daily_fields = collections.Counter()  # field names seen in the dailies (names only), to check where heart rate lives
 
 
+def summaries(obj, depth=0):
+    """Every dict with startTimeInSeconds, however deep (Spain wraps records in data, sometimes as json text)."""
+    obj = sc.unwrap(obj)
+    if depth > 6:
+        return
+    if isinstance(obj, list):
+        for x in obj:
+            yield from summaries(x, depth + 1)
+    elif isinstance(obj, dict):
+        if "startTimeInSeconds" in obj:
+            yield obj
+        else:
+            for v in obj.values():
+                yield from summaries(v, depth + 1)
+
+
 def heart_rate(p, t0, t1):
     d = os.path.join(sc.garmin_dir(), p, "api", "dailies")
     out = {}
@@ -82,7 +98,7 @@ def heart_rate(p, t0, t1):
         for f in fs:
             if not f.endswith(".json"):
                 continue
-            for r in sc.sleep_records(load_json(os.path.join(root, f))) or records(load_json(os.path.join(root, f))):
+            for r in summaries(load_json(os.path.join(root, f))):
                 daily_fields.update(r.keys())
                 hr, st = r.get("timeOffsetHeartRateSamples"), r.get("startTimeInSeconds")
                 if not isinstance(hr, dict) or not st or st > t1 or st + 2 * 86400 < t0:
