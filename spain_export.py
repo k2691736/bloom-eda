@@ -275,13 +275,16 @@ def with_movement(n, night_svg, act, wrist):
     hours = int((n["t1"] - x0) // 3600) + 2
     x1 = x0 + 3600 * (hours - 1)
     sx = lambda t: 44 + (t - x0) / (x1 - x0) * (w - 54)
-    g = ['<text x="44" y="12" font-size="11" fill="#444">movement (SDK actigraphy, total energy per epoch); grey = watch reports off wrist</text>']
-    vals = [v for _, v in act if isinstance(v, (int, float))]
-    top = max(vals) if vals else 1
+    g = ['<text x="44" y="12" font-size="11" fill="#444">movement (SDK actigraphy, zero crossings per minute; top = busiest 5%% of minutes); grey = watch reports off wrist</text>']
+    bins = collections.Counter()  # per-minute sum: epochs are seconds apart, so single epochs overlap at this width
     for t, v in act:
         if isinstance(v, (int, float)) and n["t0"] <= t <= n["t1"]:
-            h = 60 * v / top if top else 0
-            g.append('<rect x="%.1f" y="%.1f" width="1.5" height="%.1f" fill="#555"/>' % (sx(t), 80 - h, h))
+            bins[int(t // 60)] += v
+    vals = sorted(bins.values())
+    top = pct(vals, .95) if vals else 1
+    for m, v in sorted(bins.items()):
+        h = 60 * min(v / top, 1) if top else 0
+        g.append('<rect x="%.1f" y="%.1f" width="1.5" height="%.1f" fill="#555"/>' % (sx(m * 60), 80 - h, h))
     for (t, v), nxt in zip(wrist, wrist[1:] + [(n["t1"], None)]):
         if re.search(r"off|not|remov", str(v), re.I) and n["t0"] <= t <= n["t1"]:
             g.append('<rect x="%.1f" y="18" width="%.1f" height="62" fill="#999" fill-opacity=".35"/>' % (sx(t), max(sx(min(nxt[0], n["t1"])) - sx(t), 1)))
@@ -301,7 +304,10 @@ for letter in picks:
         continue
     p, ns, op, hr, why = fg.best_pick[i]
     fsvg, usual = fg.fortnight_svg(ns, op)
-    act = sdk_values(p, r"actigraphy", ("totalEnergy", "zeroCrossingCount"), op["t0"], op["t1"])
+    act = sdk_values(p, r"actigraphy", ("zeroCrossingCount", "totalEnergy"), op["t0"], op["t1"])
+    av = sorted(v for _, v in act if isinstance(v, (int, float)))
+    if av:  # value spread only, to check the movement scale
+        print("%s: zero crossings per epoch: min %s, median %s, 95th %s, max %s" % (letter, av[0], pct(av, .5), pct(av, .95), av[-1]))
     wrist = sdk_values(p, r"wristStatus", ("status",), op["t0"], op["t1"])
     write(os.path.join(ASK, "%s_night.svg" % letter), with_movement(op, fg.night_svg(op, hr), act, wrist))
     print("%s: actigraphy epochs %d, wrist-status records %d, status values %s" % (
