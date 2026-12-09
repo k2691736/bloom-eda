@@ -315,6 +315,10 @@ def gestation_anchor(ids):
         cols = list(rows[0]) if rows else []
         gest = [c for c in cols if re.search(r"gest|preg|semana|embara|lmp|due|edd|fur|fpp", c, re.I)]
         dy = next((c for c in gest if re.search(r"day|dia", c, re.I)), None)
+        if not dy:  # GLUCO_CGM: gestational9pseca = weeks, gestationalage9pseca1 = days (0-6), names say neither
+            vals = {c: [num(r[c]) for r in rows if not missing(r[c])] for c in gest}
+            dy = next((c for c, v in vals.items() if v and all(x is not None and 0 <= x <= 6 for x in v)
+                       and any(x > 6 for c2, v2 in vals.items() if c2 != c for x in v2 if x is not None)), None)
         dc = (next((c for c in cols if re.search(r"creation", c, re.I)), None) if label == "study data" else None) or date_col(rows)
         if not dc:
             continue
@@ -333,7 +337,7 @@ def gestation_anchor(ids):
             if len(out) > len(best[0]):
                 best = (out, c)
         if best[0]:
-            return best[0], "%s (column %s, date %s)" % (label, best[1], dc)
+            return best[0], "%s (column %s, days %s, date %s)" % (label, best[1], dy, dc)
     return {}, None
 
 
