@@ -12,17 +12,23 @@ from common import show, header, subdirs, read_csv
 import spain_common as sc
 
 header("Access under " + sc.ROOT)
+for d in (os.path.dirname(sc.ROOT), sc.ROOT):
+    print("%s: exists %s | read %s | enter %s" % (d, os.path.exists(d), os.access(d, os.R_OK), os.access(d, os.X_OK)))
 try:
-    tops = subdirs(sc.ROOT)
+    tops = sorted(os.listdir(sc.ROOT))
+    print("entries:", len(tops))
 except OSError as e:
     tops = []
-    print("cannot list:", type(e).__name__)
+    print("cannot list:", type(e).__name__, e.strerror)
 for d in tops:
+    fp = os.path.join(sc.ROOT, d)
     try:
-        os.listdir(os.path.join(sc.ROOT, d))
-        print("  %s: opens" % d)
+        inside = os.listdir(fp) if os.path.isdir(fp) else None
+        print("  %s: %s" % (d, "file" if inside is None else "opens, %d entries" % len(inside)))
     except OSError as e:
         print("  %s: %s" % (d, type(e).__name__))
+if os.path.exists(os.path.dirname(sc.ROOT)):
+    print("folders in %s: %s" % (os.path.dirname(sc.ROOT), ", ".join(sorted(os.listdir(os.path.dirname(sc.ROOT))))))
 
 base = sc.garmin_dir()
 header("Garmin folder: %s" % base)
