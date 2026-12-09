@@ -221,13 +221,20 @@ def spo2_night(readings, span_h):
 
 # ---------- people, surveys, gestation ----------
 
-def load_people(sdk=True, fields=None, seen=None):
+def load_people(sdk=None, fields=None, seen=None):
+    """Nights per person. SDK SpO2 is read unless SPAIN_SDK=0 or SPAIN_SPO2=api (SDK files are slow to read)."""
+    import sys, time
+    if sdk is None:
+        sdk = os.environ.get("SPAIN_SDK", "1") != "0" and os.environ.get("SPAIN_SPO2") != "api"
     base = garmin_dir()
     people = {}
     if not base or not os.path.isdir(base):
         return people
     closed[:] = []
-    for p in subdirs(base):
+    folders, t_start = subdirs(base), time.time()
+    for i, p in enumerate(folders):
+        if i % 20 == 0:
+            sys.stderr.write("  reading person folder %d of %d (%.0f s, SDK %s)\n" % (i, len(folders), time.time() - t_start, "on" if sdk else "off"))
         d = os.path.join(base, p)
         if not os.access(d, os.R_OK | os.X_OK):
             closed.append(p)
