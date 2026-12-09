@@ -266,26 +266,32 @@ def sdk_values(p, name_pat, keys, t0, t1, whole=False):
 
 
 def movement_minutes(recs, n, letter):
-    """Per-minute movement from actigraphy records (dicts). Tries zero crossings and total energy; a measure that
-    almost never goes down is a running total, so its differences are used. Prints the spread of each (values only)."""
+    """Per-minute movement from actigraphy records (dicts). For each numeric field: one value per minute (median of
+    that minute's records, so duplicate records from overlapping files do not add up). A field whose per-minute
+    values mostly rise is a running total: its minute-to-minute increases are used (drops = resets, set to 0).
+    The field with the most varied per-minute movement is drawn. Prints the spread of each field (values only)."""
+    keys = sorted({k for _, r in recs for k, v in r.items() if isinstance(v, (int, float)) and not isinstance(v, bool)
+                   and not re.search(r"time|stamp|epoch|id$", k, re.I)})
     best = None
-    for key in ("zeroCrossingCount", "totalEnergy"):
-        pts = sorted((t, r.get(key)) for t, r in recs if isinstance(r.get(key), (int, float)) and n["t0"] <= t <= n["t1"])
-        if len(pts) < 2:
+    for key in keys:
+        per = collections.defaultdict(list)
+        for t, r in recs:
+            v = r.get(key)
+            if isinstance(v, (int, float)) and n["t0"] <= t <= n["t1"]:
+                per[int(t // 60)].append(v)
+        mins = sorted((m, statistics.median(v)) for m, v in per.items())
+        if len(mins) < 10:
             continue
-        ups = sum(b[1] >= a[1] for a, b in zip(pts, pts[1:])) / (len(pts) - 1)
-        cumulative = ups > .95 and pts[-1][1] > pts[0][1]
-        if cumulative:
-            pts = [(b[0], max(b[1] - a[1], 0)) for a, b in zip(pts, pts[1:])]
-        bins = collections.Counter()
-        for t, v in pts:
-            bins[int(t // 60)] += v
+        steps = [b[1] - a[1] for a, b in zip(mins, mins[1:])]
+        cumulative = sum(d >= 0 for d in steps) / len(steps) > .9 and mins[-1][1] > mins[0][1]
+        bins = {b[0]: max(b[1] - a[1], 0) for a, b in zip(mins, mins[1:])} if cumulative else dict(mins)
         vals = sorted(bins.values())
         print("%s: %s per minute%s: min %.0f, median %.0f, 95th %.0f, max %.0f" % (
             letter, key, " (running total, differenced)" if cumulative else "", vals[0], pct(vals, .5), pct(vals, .95), vals[-1]))
-        spread = pct(vals, .95) - vals[0]
-        if best is None or spread > best[0]:
-            best = (spread, key + (" (differenced)" if cumulative else ""), bins, max(pct(vals, .95), vals[-1] * .1))
+        lo, hi = vals[0], pct(vals, .95)
+        spread = (hi - lo) / (abs(hi) + abs(lo) + 1e-9)  # relative spread, so a big constant does not win
+        if hi > lo and (best is None or spread > best[0]):
+            best = (spread, key + (" increase" if cumulative else ""), bins, hi)
     return best
 
 
