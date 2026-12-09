@@ -72,6 +72,9 @@ def polyline(pts, sx, sy, colour, gap_s, width=1.5):
 
 
 # ---------- heart rate from dailies ----------
+daily_fields = collections.Counter()  # field names seen in the dailies (names only), to check where heart rate lives
+
+
 def heart_rate(p, t0, t1):
     d = os.path.join(sc.garmin_dir(), p, "api", "dailies")
     out = {}
@@ -79,7 +82,8 @@ def heart_rate(p, t0, t1):
         for f in fs:
             if not f.endswith(".json"):
                 continue
-            for r in records(load_json(os.path.join(root, f))):
+            for r in sc.sleep_records(load_json(os.path.join(root, f))) or records(load_json(os.path.join(root, f))):
+                daily_fields.update(r.keys())
                 hr, st = r.get("timeOffsetHeartRateSamples"), r.get("startTimeInSeconds")
                 if not isinstance(hr, dict) or not st or st > t1 or st + 2 * 86400 < t0:
                     continue
@@ -223,14 +227,17 @@ for p, v in good.items():
     if best:
         ranked.append((best[0], p, best))
 ranked.sort(key=lambda x: -x[0])
-best_pick = []
-for _, p, (sc_, why, ns, n) in ranked:  # heart rate is checked only for the shortlist (dailies are slow to read)
+# heart rate only for the top of the list (dailies are slow to read); a night with heart rate for half the night
+# or more goes first, but nights without it are kept (the Spain dailies may not carry heart rate samples)
+best_pick, hr_counts = [], collections.Counter()
+for _, p, (sc_, why, ns, n) in ranked[:3 * N_CAND]:
     hr = heart_rate(p, n["t0"], n["t1"])
-    if len(hr) < 0.5 * n["span_h"] * 240:  # under half the 15 s samples expected
-        continue
-    best_pick.append((p, ns, n, hr, "score %.1f: %s, heart rate %d%%" % (sc_, why, min(100, round(100 * len(hr) / (n["span_h"] * 240))))))
-    if len(best_pick) >= N_CAND:
-        break
+    share = min(100, round(100 * len(hr) / (n["span_h"] * 240))) if n["span_h"] else 0
+    hr_counts["50%+" if share >= 50 else "1-49%" if share else "none"] += 1
+    best_pick.append((share >= 50, sc_, (p, ns, n, hr, "score %.1f: %s, heart rate %d%% of the night" % (sc_, why, share))))
+best_pick = [x[2] for x in sorted(best_pick, key=lambda x: (not x[0], -x[1]))[:N_CAND]]
+print("heart rate in the dailies for the top %d nights: %s" % (min(len(ranked), 3 * N_CAND), dict(hr_counts)))
+print("dailies field names:", ", ".join(sorted(daily_fields)) or "none (no dailies files read)")
 
 os.makedirs(OUT, exist_ok=True)
 css = ("body{font-family:sans-serif;margin:20px;max-width:1250px;color:#222}h2{margin-top:34px;border-top:2px solid #ccc;padding-top:12px}"
