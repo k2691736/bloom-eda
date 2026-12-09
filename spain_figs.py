@@ -4,6 +4,7 @@ These pages hold participant-level pictures (one person's night, one row per per
 leave the TRE: no screenshots, no egress without approval. Nothing is written to the repo.
 
 Writes to ~/spain_figs/ (SPAIN_FIG_DIR to change):
+  best.html        8 best-scoring nights (one per person), with why each was picked; same layout as below
   candidates.html  8 random people (letters A-H, no IDs or dates), each with
                    - the opening night (Josip slide 1/4): SpO2, heart rate, sleep stages, gaps
                    - that person's nights in the same fortnight (slide 5), opening night highlighted
@@ -12,7 +13,7 @@ Writes to ~/spain_figs/ (SPAIN_FIG_DIR to change):
                    and weekly SpO2 per person with the cohort median (slide 7)
 Same letters every run (SPAIN_FIG_SEED, default 1). SpO2 and stages from the Garmin API sleep
 summaries, heart rate from the API dailies (15 s samples). Run: python3 spain_figs.py
-Then open in the TRE: xdg-open ~/spain_figs/candidates.html  (or Files > Home > spain_figs)
+Then open in the TRE: xdg-open ~/spain_figs/best.html  (or Files > Home > spain_figs)
 """
 import os, random, statistics, collections
 from datetime import datetime, timedelta
@@ -160,38 +161,120 @@ for p, v in good.items():
         eligible[p] = by_f[fs[0]]
 pick = random.Random(SEED).sample(sorted(eligible), min(N_CAND, len(eligible)))
 
+
+# ---------- "best" ranking: every night in every eligible fortnight is scored ----------
+EDGE_S = 20 * 60  # dips this close to the start or end are usually the watch going on or off
+
+
+def dips(n):
+    """(dip episodes in the body of the night, low readings near the edges). Dip = 2+ readings in a row
+    at least 3 points under the night's median; a new episode needs 5+ min between them."""
+    sp = [(t, v) for t, v in n["api_spo2"] if sc.SPO2_LO <= v <= sc.SPO2_HI]
+    if not sp:
+        return 0, 0
+    base = statistics.median(v for _, v in sp)
+    body, edge, run, last_end = 0, 0, [], None
+    for t, v in sp + [(None, 999)]:
+        if v <= base - 3:
+            run.append(t)
+            continue
+        if len(run) >= 2:
+            if run[0] - n["t0"] < EDGE_S or n["t1"] - run[-1] < EDGE_S:
+                edge += 1
+            elif last_end is None or run[0] - last_end >= 300:
+                body += 1
+                last_end = run[-1]
+        run = []
+    return body, edge
+
+
+def score(n, ns):
+    a = n["api"]
+    if a["cover_h"] < 6 or (a["max_gap_min"] or 0) > 30:
+        return None
+    body, edge = dips(n)
+    if body == 0:
+        return None
+    usual = statistics.median(x["api"]["p10"] for x in ns if x is not n)
+    diff = a["p10"] - usual
+    staged = isinstance(n["levels"], dict) and any(n["levels"].get(k) for k in ("deep", "light", "rem"))
+    sc_ = 2 * min(body, 3) + min(abs(diff), 3) + (1 if staged else 0) - 2 * edge
+    why = "%d dip%s in the night%s, %s usual by %.1f points, %s" % (
+        body, "" if body == 1 else "s", "" if not edge else " (%d near start or end)" % edge,
+        "below" if diff < 0 else "above", abs(diff), "sleep stages present" if staged else "no stages")
+    return sc_, why
+
+
+ranked = []
+for p, v in good.items():
+    if p not in anchor:
+        continue
+    by_f = collections.defaultdict(list)
+    for n in v:
+        by_f[gaw(p, n["night"]) // 2].append(n)
+    best = None
+    for ns in by_f.values():
+        if len(ns) < FORTNIGHT_MIN:
+            continue
+        for n in ns:
+            r = score(n, ns)
+            if r and (best is None or r[0] > best[0]):
+                best = (r[0], r[1], ns, n)
+    if best:
+        ranked.append((best[0], p, best))
+ranked.sort(key=lambda x: -x[0])
+best_pick = []
+for _, p, (sc_, why, ns, n) in ranked:  # heart rate is checked only for the shortlist (dailies are slow to read)
+    hr = heart_rate(p, n["t0"], n["t1"])
+    if len(hr) < 0.5 * n["span_h"] * 240:  # under half the 15 s samples expected
+        continue
+    best_pick.append((p, ns, n, hr, "score %.1f: %s, heart rate %d%%" % (sc_, why, min(100, round(100 * len(hr) / (n["span_h"] * 240))))))
+    if len(best_pick) >= N_CAND:
+        break
+
 os.makedirs(OUT, exist_ok=True)
 css = ("body{font-family:sans-serif;margin:20px;max-width:1250px;color:#222}h2{margin-top:34px;border-top:2px solid #ccc;padding-top:12px}"
        "table{border-collapse:collapse;font-size:13px}td{padding:2px 10px 2px 0}.warn{background:#fff3cd;padding:8px 12px;border-radius:4px}"
-       ".row{display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start}")
-html = ["<!doctype html><meta charset=utf-8><title>Spain candidates</title><style>%s</style>" % css,
-        "<h1>Opening-night candidates (Josip slides 1, 4, 5, 10)</h1>",
-        "<p class=warn><b>Inside the TRE only.</b> Participant-level pictures: no screenshots, no egress without approval. "
-        "Tell Claude the letter only.</p>",
-        "<p>%d people with a gestation date and a fortnight of %d+ nights with adequate SpO2; %d picked at random (seed %d). "
-        "Opening night = first usable night of the person's first such fortnight (Josip's rule).</p>" % (len(eligible), FORTNIGHT_MIN, len(pick), SEED),
-        "<p><b>Pick one that has:</b> (1) SpO2 over most of the night, no gap over 30 min; (2) at least one visible dip you can talk "
-        "about, not single low points at the start or end (watch going on or off); (3) heart rate present; "
-        "(4) for the slide 10 ending, the night clearly away from the person's usual (difference 1 point or more), "
-        "or clearly typical if you prefer that story.</p>"]
-for letter, p in zip("ABCDEFGH", pick):
-    ns = eligible[p]
-    op = ns[0]
-    hr = heart_rate(p, op["t0"], op["t1"])
-    fsvg, usual = fortnight_svg(ns, op)
-    a = op["api"]
-    html.append("<h2>%s</h2><div class=row><div>%s</div><div>%s<table>" % (letter, night_svg(op, hr), fsvg))
-    for k, v in (("gestational week", gaw(p, op["night"])), ("sleep window, h", "%.1f" % op["span_h"]),
-                 ("SpO2 hours covered", "%.1f" % a["cover_h"]), ("longest SpO2 gap, min", "%.0f" % (a["max_gap_min"] or 0)),
-                 ("readings under 90%", sum(1 for _, x in op["api_spo2"] if x < 90)),
-                 ("median / 10th percentile", "%.1f / %.1f" % (a["median"], a["p10"])),
-                 ("usual 10th percentile (other nights)", "%.1f" % usual),
-                 ("difference from usual", "%+.1f" % (a["p10"] - usual)),
-                 ("nights in fortnight", len(ns)), ("heart rate samples", len(hr))):
-        html.append("<tr><td>%s</td><td><b>%s</b></td></tr>" % (k, v))
-    html.append("</table></div></div>")
-with open(os.path.join(OUT, "candidates.html"), "w", encoding="utf-8") as f:
-    f.write("\n".join(html))
+       ".row{display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start}.why{color:#1b7f5a;font-weight:bold}")
+CRITERIA = ("<p><b>Pick one that has:</b> (1) SpO2 over most of the night, no gap over 30 min; (2) at least one visible dip you can talk "
+            "about, not single low points at the start or end (watch going on or off); (3) heart rate present; "
+            "(4) for the slide 10 ending, the night clearly away from the person's usual (difference 1 point or more), "
+            "or clearly typical if you prefer that story.</p>")
+
+
+def page(fname, title, intro, items):
+    html = ["<!doctype html><meta charset=utf-8><title>%s</title><style>%s</style>" % (esc(title), css), "<h1>%s</h1>" % esc(title),
+            "<p class=warn><b>Inside the TRE only.</b> Participant-level pictures: no screenshots, no egress without approval. "
+            "Tell Claude the letter only.</p>", intro, CRITERIA]
+    for letter, (p, ns, op, hr, why) in zip("ABCDEFGH", items):
+        fsvg, usual = fortnight_svg(ns, op)
+        a = op["api"]
+        html.append("<h2>%s</h2>%s<div class=row><div>%s</div><div>%s<table>" % (
+            letter, "<p class=why>%s</p>" % esc(why) if why else "", night_svg(op, hr), fsvg))
+        for k, v in (("gestational week", gaw(p, op["night"])), ("sleep window, h", "%.1f" % op["span_h"]),
+                     ("SpO2 hours covered", "%.1f" % a["cover_h"]), ("longest SpO2 gap, min", "%.0f" % (a["max_gap_min"] or 0)),
+                     ("readings under 90%", sum(1 for _, x in op["api_spo2"] if x < 90)),
+                     ("median / 10th percentile", "%.1f / %.1f" % (a["median"], a["p10"])),
+                     ("usual 10th percentile (other nights)", "%.1f" % usual),
+                     ("difference from usual", "%+.1f" % (a["p10"] - usual)),
+                     ("nights in fortnight", len(ns)), ("heart rate samples", len(hr))):
+            html.append("<tr><td>%s</td><td><b>%s</b></td></tr>" % (k, v))
+        html.append("</table></div></div>")
+    with open(os.path.join(OUT, fname), "w", encoding="utf-8") as f:
+        f.write("\n".join(html))
+
+
+page("best.html", "Best opening-night candidates (Josip slides 1, 4, 5, 10)",
+     "<p>Every night in every fortnight with %d+ adequate nights was scored (%d people with a gestation date). "
+     "Kept: 6+ h of SpO2, no gap over 30 min, at least one dip in the body of the night (2+ readings in a row 3+ points under "
+     "that night's median, not in the first or last 20 min), heart rate for at least half the night. "
+     "Score = 2 per dip (up to 3) + distance from the person's usual (up to 3) + 1 if sleep stages, minus 2 per dip near the edges. "
+     "Best night per person, top %d people. Not Josip's first-night rule: the night is chosen.</p>" % (FORTNIGHT_MIN, len(ranked), len(best_pick)),
+     best_pick)
+page("candidates.html", "Random opening-night candidates (Josip slides 1, 4, 5, 10)",
+     "<p>%d people with a gestation date and a fortnight of %d+ nights with adequate SpO2; %d picked at random (seed %d). "
+     "Opening night = first usable night of the person's first such fortnight (Josip's rule).</p>" % (len(eligible), FORTNIGHT_MIN, len(pick), SEED),
+     [(p, eligible[p], eligible[p][0], heart_rate(p, eligible[p][0]["t0"], eligible[p][0]["t1"]), "") for p in pick])
 
 # ---------- cohort pictures ----------
 W0, W1 = 10, 40
@@ -250,4 +333,4 @@ with open(os.path.join(OUT, "cohort.html"), "w", encoding="utf-8") as f:
             "<h2>Slide 7: does oxygenation change over pregnancy?</h2><p>Grey = one person (%d people with 3+ weeks of 2+ nights); "
             "green = median across people (weeks with 10+ people). Numbers along the bottom = people per week.</p>%s"
             % (len(rows), heat, len(traj), lines))
-print("written: %s/candidates.html (%d candidates of %d eligible), %s/cohort.html" % (OUT, len(pick), len(eligible), OUT))
+print("written in %s: best.html (%d of %d scored people), candidates.html (%d random), cohort.html" % (OUT, len(best_pick), len(ranked), len(pick)))
