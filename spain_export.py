@@ -295,8 +295,68 @@ def movement_minutes(recs, n, letter):
         lo, hi = vals[0], pct(vals, .95)
         spread = (hi - lo) / (abs(hi) + abs(lo) + 1e-9)  # relative spread, so a big constant does not win
         if hi > lo and (best is None or spread > best[0]):
-            best = (spread, key + (" increase" if cumulative else " above night's floor"), bins, pct(sorted(bins.values()), .95) or hi)
+            best = (spread, "SDK actigraphy " + key + (" increase" if cumulative else " above the night's floor"), bins, pct(sorted(bins.values()), .95) or hi)
     return best
+
+
+def sdk_inventory(p):
+    """SDK file types for one person: counts by name ending (names only)."""
+    c = collections.Counter()
+    for sub in sc.SDK_DIRS:
+        for root, _, fs in os.walk(os.path.join(sc.garmin_dir(), p, sub)):
+            for f in fs:
+                m = re.search(r"_([A-Za-z][A-Za-z0-9]*)\.json$", f)
+                c[m.group(1) if m else "(other)"] += 1
+    return c
+
+
+def near_night(fname, t0, t1):
+    """False only when the file name holds epoch-like numbers and none is within 2 days of the night (saves reading GBs)."""
+    nums = [sc.to_epoch(x) for x in re.findall(r"\d{10,13}", fname)]
+    nums = [x for x in nums if x and 1.5e9 < x < 2.2e9]
+    return not nums or any(t0 - 2 * 86400 <= x <= t1 + 2 * 86400 for x in nums)
+
+
+def accel_minutes(p, n, letter):
+    """Per-minute ENMO from the SDK raw accelerometer in the sleep window (UK Biobank / GGIR measure):
+    vector length minus 1 g, negatives set to 0, averaged over the minute, in mg. 1 g is taken from the data
+    (median vector length), so the raw units do not need to be known."""
+    import math
+    t0, t1 = n["t0"], n["t1"]
+    per, nfiles, nsamp, layouts = collections.defaultdict(list), 0, 0, collections.Counter()
+    for sub in sc.SDK_DIRS:
+        for root, _, fs in os.walk(os.path.join(sc.garmin_dir(), p, sub)):
+            for f in fs:
+                if not f.endswith(".json") or not re.search(r"accel", f, re.I) or not near_night(f, t0, t1):
+                    continue
+                nfiles += 1
+                for sig, tk, recs in sc.series(sc.unwrap(sc.load_json(os.path.join(root, f))), "accel"):
+                    keys = recs[0].keys()
+                    layouts[", ".join(sorted(keys))[:120]] += 1
+                    ax, ay, az = (next((k for k in keys if re.fullmatch(r"%s|%sAxis|acc%s|a%s|%s_?value" % (c, c, c.upper(), c, c), k, re.I)), None) for c in "xyz")
+                    if not (ax and ay and az):
+                        continue
+                    for r in recs:
+                        t = sc.to_epoch(r.get(tk))
+                        if t is None or not t0 <= t <= t1:
+                            continue
+                        xs, ys, zs = r.get(ax), r.get(ay), r.get(az)
+                        if not isinstance(xs, list):
+                            xs, ys, zs = [xs], [ys], [zs]
+                        for x, y, z in zip(xs, ys, zs):
+                            if all(isinstance(v, (int, float)) for v in (x, y, z)):
+                                per[int(t // 60)].append(math.sqrt(x * x + y * y + z * z))
+                                nsamp += 1
+    print("%s: accelerometer files read %d, samples in night %d, record layouts %s" % (
+        letter, nfiles, nsamp, "; ".join("%s (%d)" % kv for kv in layouts.most_common(2)) or "none"))
+    if nsamp < 1000:
+        return None
+    g = statistics.median(v for vals in per.values() for v in vals) or 1
+    minutes = {m: 1000 * sum(max(v / g - 1, 0) for v in vals) / len(vals) for m, vals in per.items()}
+    vals = sorted(minutes.values())
+    print("%s: samples per minute median %.0f; 1 g = %.1f raw units; ENMO per minute (mg): median %.1f, 95th %.1f, max %.1f" % (
+        letter, statistics.median(len(v) for v in per.values()), g, pct(vals, .5), pct(vals, .95), vals[-1]))
+    return (1.0, "average acceleration above gravity (ENMO, mg, UK Biobank method)", minutes, max(pct(vals, .95), 1e-6))
 
 
 def with_movement(n, night_svg, mv, wrist):
@@ -310,7 +370,7 @@ def with_movement(n, night_svg, mv, wrist):
     x1 = x0 + 3600 * (hours - 1)
     sx = lambda t: 44 + (t - x0) / (x1 - x0) * (w - 54)
     label = mv[1] if mv else "none"
-    g = ['<text x="44" y="12" font-size="11" fill="#444">movement per minute (SDK actigraphy, %s; top = busiest 5%% of minutes); grey = watch reports off wrist</text>' % label]
+    g = ['<text x="44" y="12" font-size="11" fill="#444">movement per minute (%s; top = busiest 5%% of minutes); grey = watch reports off wrist</text>' % label]
     if mv and mv[3] > 0:
         for m, v in sorted(mv[2].items()):
             h = 60 * min(v / mv[3], 1)
@@ -336,7 +396,10 @@ for letter in picks:
     fsvg, usual = fg.fortnight_svg(ns, op)
     act = sdk_values(p, r"actigraphy", ("zeroCrossingCount", "totalEnergy"), op["t0"], op["t1"], whole=True)
     wrist = sdk_values(p, r"wristStatus", ("status",), op["t0"], op["t1"])
-    write(os.path.join(ASK, "%s_night.svg" % letter), with_movement(op, fg.night_svg(op, hr), movement_minutes(act, op, letter), wrist))
+    inv = sdk_inventory(p)
+    print("%s: SDK file types: %s" % (letter, ", ".join("%s %d" % kv for kv in sorted(inv.items()))))
+    mv = accel_minutes(p, op, letter) or movement_minutes(act, op, letter)
+    write(os.path.join(ASK, "%s_night.svg" % letter), with_movement(op, fg.night_svg(op, hr), mv, wrist))
     print("%s: actigraphy epochs %d, wrist-status records %d, status values %s" % (
         letter, len(act), len(wrist), sorted({str(v) for _, v in wrist})[:6]))
     for pat in ("actigraphy", "wristStatus"):
