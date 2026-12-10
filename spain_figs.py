@@ -147,7 +147,7 @@ def night_svg(n, hr):
                 band.append('<rect x="%.1f" y="4" width="%.1f" height="18" fill="%s"/>' % (sx(a), max(sx(b) - sx(a), .5), col))
     legend = " ".join('<tspan fill="%s">&#9632; %s</tspan>' % (c, s) for s, c in STAGE_COL.items())
     band.append('<text x="44" y="38" font-size="11">%s <tspan fill="#888">(Garmin sleep stages; white = no stage)</tspan></text>' % legend)
-    return ('<svg width="%d" height="%d" xmlns="http://www.w3.org/2000/svg"><g>%s</g><g transform="translate(0,170)">%s</g>'
+    return ('<svg width="%d" height="%d" xmlns="http://www.w3.org/2000/svg" font-family="Arial, Liberation Sans, Helvetica, sans-serif"><g>%s</g><g transform="translate(0,170)">%s</g>'
             '<g transform="translate(0,282)">%s</g></svg>') % (w, h, "".join(g1), "".join(g2), "".join(band))
 
 
@@ -165,7 +165,7 @@ def fortnight_svg(nights, opening):
     for i, x in enumerate(nights):
         hl = x is opening
         g.append('<circle cx="%.1f" cy="%.1f" r="%d" fill="%s"/>' % (sx(i), sy(x["api"]["p10"]), 6 if hl else 4, "#e0533d" if hl else "#1b7f5a"))
-    return '<svg width="%d" height="%d" xmlns="http://www.w3.org/2000/svg">%s</svg>' % (w, h, "".join(g)), usual
+    return '<svg width="%d" height="%d" xmlns="http://www.w3.org/2000/svg" font-family="Arial, Liberation Sans, Helvetica, sans-serif">%s</svg>' % (w, h, "".join(g)), usual
 
 
 # ---------- candidates ----------
@@ -324,7 +324,7 @@ for i, (wk, anyw) in enumerate(rows):
         g.append('<rect x="%d" y="%d" width="%d" height="%d" fill="%s"/>' % (60 + cw * (wkn - W0), 20 + rh * i, cw - 1, rh - 0.5, col))
 for wkn in range(W0, W1 + 1, 2):
     g.append('<text x="%d" y="%d" font-size="10" text-anchor="middle">%d</text>' % (60 + cw * (wkn - W0) + cw / 2, 14, wkn))
-heat = '<svg width="%d" height="%d" xmlns="http://www.w3.org/2000/svg">%s</svg>' % (w, h, "".join(g))
+heat = '<svg width="%d" height="%d" xmlns="http://www.w3.org/2000/svg" font-family="Arial, Liberation Sans, Helvetica, sans-serif">%s</svg>' % (w, h, "".join(g))
 
 traj, byw = [], collections.defaultdict(list)
 for p in anchor:
@@ -346,7 +346,7 @@ med = [(k, statistics.median(v)) for k, v in sorted(byw.items()) if len(v) >= 10
 g.append('<polyline fill="none" stroke="#1b7f5a" stroke-width="3" points="%s"/>' % " ".join("%.1f,%.1f" % (sx(k), sy(v)) for k, v in med))
 for k, v in sorted(byw.items()):
     g.append('<text x="%.1f" y="%d" font-size="9" text-anchor="middle" fill="#666">%s</text>' % (sx(k), 352, len(v) if len(v) >= 5 else "<5"))
-lines = '<svg width="760" height="360" xmlns="http://www.w3.org/2000/svg">%s</svg>' % "".join(g)
+lines = '<svg width="760" height="360" xmlns="http://www.w3.org/2000/svg" font-family="Arial, Liberation Sans, Helvetica, sans-serif">%s</svg>' % "".join(g)
 
 with open(os.path.join(OUT, "cohort.html"), "w", encoding="utf-8") as f:
     f.write("<!doctype html><meta charset=utf-8><title>Spain cohort</title><style>%s</style>" % css +

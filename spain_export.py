@@ -24,7 +24,7 @@ for d in (EG, ASK):
 res = []
 say = lambda *a: res.append(" ".join(str(x) for x in a))
 show = lambda n: str(n) if n >= MIN_N else "<5"
-svg = lambda w, h, body: '<svg width="%d" height="%d" xmlns="http://www.w3.org/2000/svg" font-family="sans-serif">%s</svg>' % (w, h, body)
+svg = lambda w, h, body: '<svg width="%d" height="%d" xmlns="http://www.w3.org/2000/svg" font-family="Arial, Liberation Sans, Helvetica, sans-serif">%s</svg>' % (w, h, body)
 
 
 def write(name, text):
@@ -395,7 +395,7 @@ def with_movement(n, night_svg, mv, wrist):
         if re.search(r"off|not|remov", str(v), re.I) and n["t0"] <= t <= n["t1"]:
             g.append('<rect x="%.1f" y="18" width="%.1f" height="62" fill="#999" fill-opacity=".35"/>' % (sx(t), max(sx(min(nxt[0], n["t1"])) - sx(t), 1)))
     g.append('<line x1="44" x2="%d" y1="80" y2="80" stroke="#888"/>' % (w - 10))
-    return '<svg width="%d" height="430" xmlns="http://www.w3.org/2000/svg" font-family="sans-serif">%s<g transform="translate(0,340)">%s</g></svg>' % (
+    return '<svg width="%d" height="430" xmlns="http://www.w3.org/2000/svg" font-family="Arial, Liberation Sans, Helvetica, sans-serif">%s<g transform="translate(0,340)">%s</g></svg>' % (
         w, night_svg.replace("<svg ", '<svg x="0" y="0" ', 1), "".join(g))
 
 
