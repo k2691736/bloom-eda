@@ -318,9 +318,11 @@ def near_night(fname, t0, t1):
 
 
 def accel_minutes(p, n, letter):
-    """Per-minute ENMO from the SDK raw accelerometer in the sleep window (UK Biobank / GGIR measure):
-    vector length minus 1 g, negatives set to 0, averaged over the minute, in mg. 1 g is taken from the data
-    (median vector length), so the raw units do not need to be known."""
+    """Per-minute movement from the SDK raw accelerometer in the sleep window. Drawn: mean amplitude deviation
+    (MAD, Vaha-Ypya 2015): in each 5 s epoch, mean distance of the vector length from the epoch's own mean, in mg,
+    averaged over the minute. MAD ignores a constant offset, so an uncalibrated sensor in a new wrist position after
+    turning over does not show as hours of movement (ENMO did: flat blocks). ENMO still printed for comparison.
+    1 g is taken from the data (median vector length), so the raw units do not need to be known."""
     import math
     t0, t1 = n["t0"], n["t1"]
     per, nfiles, nsamp, layouts = collections.defaultdict(list), 0, 0, collections.Counter()
@@ -345,18 +347,25 @@ def accel_minutes(p, n, letter):
                             xs, ys, zs = [xs], [ys], [zs]
                         for x, y, z in zip(xs, ys, zs):
                             if all(isinstance(v, (int, float)) for v in (x, y, z)):
-                                per[int(t // 60)].append(math.sqrt(x * x + y * y + z * z))
+                                per[int(t // 5)].append(math.sqrt(x * x + y * y + z * z))
                                 nsamp += 1
     print("%s: accelerometer files read %d, samples in night %d, record layouts %s" % (
         letter, nfiles, nsamp, "; ".join("%s (%d)" % kv for kv in layouts.most_common(2)) or "none"))
     if nsamp < 1000:
         return None
     g = statistics.median(v for vals in per.values() for v in vals) or 1
-    minutes = {m: 1000 * sum(max(v / g - 1, 0) for v in vals) / len(vals) for m, vals in per.items()}
-    vals = sorted(minutes.values())
-    print("%s: samples per minute median %.0f; 1 g = %.1f raw units; ENMO per minute (mg): median %.1f, 95th %.1f, max %.1f" % (
-        letter, statistics.median(len(v) for v in per.values()), g, pct(vals, .5), pct(vals, .95), vals[-1]))
-    return (1.0, "average acceleration above gravity (ENMO, mg, UK Biobank method)", minutes, max(pct(vals, .95), 1e-6))
+    enmo, mad = collections.defaultdict(list), collections.defaultdict(list)
+    for e, vals in per.items():  # e = 5 s epoch
+        mean = sum(vals) / len(vals)
+        enmo[e // 12].append(1000 * sum(max(v / g - 1, 0) for v in vals) / len(vals))
+        mad[e // 12].append(1000 * sum(abs(v - mean) for v in vals) / len(vals) / g)
+    minutes = {m: sum(v) / len(v) for m, v in mad.items()}
+    vals, ev = sorted(minutes.values()), sorted(sum(v) / len(v) for v in enmo.values())
+    print("%s: samples per 5 s epoch median %.0f; 1 g = %.1f raw units; minutes with data %d of %.0f in the sleep window" % (
+        letter, statistics.median(len(v) for v in per.values()), g, len(minutes), (t1 - t0) / 60))
+    print("%s: per minute (mg) MAD median %.1f, 95th %.1f, max %.1f | ENMO median %.1f, 95th %.1f, max %.1f" % (
+        letter, pct(vals, .5), pct(vals, .95), vals[-1], pct(ev, .5), pct(ev, .95), ev[-1]))
+    return (1.0, "mean amplitude deviation, MAD, mg; hatched = no accelerometer data", minutes, max(pct(vals, .95), 1e-6))
 
 
 def with_movement(n, night_svg, mv, wrist):
@@ -372,6 +381,11 @@ def with_movement(n, night_svg, mv, wrist):
     label = mv[1] if mv else "none"
     g = ['<text x="44" y="12" font-size="11" fill="#444">movement per minute (%s; top = busiest 5%% of minutes); grey = watch reports off wrist</text>' % label]
     if mv and mv[3] > 0:
+        g.append('<defs><pattern id="nd" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">'
+                 '<line x1="0" y1="0" x2="0" y2="4" stroke="#bbb" stroke-width="1"/></pattern></defs>')
+        for m in range(int(n["t0"] // 60), int(n["t1"] // 60) + 1):  # minutes with no movement data: hatched
+            if m not in mv[2]:
+                g.append('<rect x="%.1f" y="20" width="%.2f" height="60" fill="url(#nd)"/>' % (sx(m * 60), sx(m * 60 + 60) - sx(m * 60)))
         for m, v in sorted(mv[2].items()):
             h = 60 * min(v / mv[3], 1)
             g.append('<rect x="%.1f" y="%.1f" width="1.5" height="%.1f" fill="#555"/>' % (sx(m * 60), 80 - h, h))
