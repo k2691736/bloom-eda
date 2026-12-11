@@ -7,7 +7,7 @@ rise in mean % of asleep readings under 90% (t90), largest first, labelled C1, C
 shown is the one whose t90 is nearest her period mean (a typical night for her, not her worst).
 
 Output: person_grid_NN.svg pages (SPAIN_ROWS_PER_PAGE women each, default 8): early nights left, mid nights right,
-same hours scale, y 70-100%; line = 5-min rolling median (SPAIN_SMOOTH_MIN=0 for raw); pink zone below 90%.
+same hours scale within each row, y 70-100%; line = 5-min rolling median (SPAIN_SMOOTH_MIN=0 for raw); pink zone below 90%.
 person.html shows all pages. Aggregate summary (all eligible women) goes to ~/spain_figs/egress/summary.html.
 Run in the TRE: python3 spain_person.py 2>/dev/null && xdg-open ~/spain_figs/ask_ben/person.html
 """
@@ -94,7 +94,7 @@ def night_panel(x0, y0, w, h, r, title, block_mean, span_h, sub=None):
     out = ['<text x="%d" y="%d" font-size="16" font-weight="bold" fill="%s">%s</text>' % (L, y0 + 20, INK, title),
            '<text x="%d" y="%d" font-size="13" fill="%s">%s</text>' % (L, y0 + 38, MUTED, sub)]
     out.append('<rect x="%d" y="%.1f" width="%d" height="%.1f" fill="%s" fill-opacity="0.08"/>' % (L, Y(90), pw, Y(YLO) - Y(90), SHADE))  # zone below 90%%
-    out.append('<text x="%d" y="%.1f" font-size="12" text-anchor="end" fill="%s">below 90%%</text>' % (L + pw - 6, Y(90) + 16, SHADE))
+    out.append('<text x="%d" y="%.1f" font-size="12" text-anchor="end" fill="%s">below 90%%</text>' % (L + pw - 6, Y(YLO) - 6, SHADE))
     for v in range(YLO, YHI + 1, 5):
         out.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" stroke="%s"/>' % (L, L + pw, Y(v), Y(v), GRID))
         out.append('<text x="%d" y="%.1f" font-size="12" text-anchor="end" fill="%s">%d%%</text>' % (L - 8, Y(v) + 4, MUTED, v))
@@ -131,7 +131,6 @@ for k, (change, p, me, mm, e, m, rows) in enumerate(sorted(cands, key=lambda c: 
 
 # ---- grid pages: early nights left, mid nights right, ROWS_PER_PAGE women per page ----
 GW, GH, HEAD = 1400, 250, 70
-gspan = max((r[2]["t1"] - r[2]["t0"]) / 3600 for _, a, b, _, _ in grid for r in (a, b))
 for old in os.listdir(OUT):
     if old.startswith("person_") and old.endswith(".svg"):
         os.remove(os.path.join(OUT, old))
@@ -143,6 +142,7 @@ for pg, page in enumerate(pages, 1):
             '<line x1="%d" x2="%d" y1="%d" y2="%d" stroke="%s"/>' % (GW // 2, GW // 2, 12, HEAD + GH * len(page), GRID)]
     for i, (label, a, b, me_, mm_) in enumerate(page):
         y0 = HEAD + i * GH
+        gspan = max((r[2]["t1"] - r[2]["t0"]) / 3600 for r in (a, b))  # per row: her two nights share one scale
         body.append(night_panel(0, y0, GW // 2, GH, a, label, me_, gspan, "Week %d: under 90%% for %.0f%% of sleep" % (a[0], a[1])))
         body.append(night_panel(GW // 2, y0, GW // 2, GH, b, label, mm_, gspan, "Week %d: under 90%% for %.0f%% of sleep" % (b[0], b[1])))
     note_y = HEAD + GH * len(page) + 16
