@@ -94,6 +94,8 @@ def night_panel(y0, w, h, r, title, block_mean, span_h):
     out = ['<text x="%d" y="%d" font-size="16" font-weight="bold" fill="%s">%s</text>' % (L, y0 + 20, INK, title),
            '<text x="%d" y="%d" font-size="13" fill="%s">Week %d. Under 90%% for %.0f%% of sleep (her average for these weeks: %.0f%%)</text>' % (
                L, y0 + 38, MUTED, week, x, block_mean)]
+    out.append('<rect x="%d" y="%.1f" width="%d" height="%.1f" fill="%s" fill-opacity="0.08"/>' % (L, Y(90), pw, Y(YLO) - Y(90), SHADE))  # zone below 90%%
+    out.append('<text x="%d" y="%.1f" font-size="12" text-anchor="end" fill="%s">below 90%%</text>' % (L + pw - 6, Y(90) + 16, SHADE))
     for v in range(YLO, YHI + 1, 5):
         out.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" stroke="%s"/>' % (L, L + pw, Y(v), Y(v), GRID))
         out.append('<text x="%d" y="%.1f" font-size="12" text-anchor="end" fill="%s">%d%%</text>' % (L - 8, Y(v) + 4, MUTED, v))
@@ -133,7 +135,7 @@ for k, q in enumerate(RANKS):
     night_e, night_m = typical(e, me), typical(m, mm)
     span_h = max((r[2]["t1"] - r[2]["t0"]) / 3600 for r in (night_e, night_m))
     W, PH = 1000, 300
-    note = '<text x="52" y="%d" font-size="12" fill="%s">Hours since sleep onset. Line = SpO2, %s; shaded = below 90%%.</text>' % (
+    note = '<text x="52" y="%d" font-size="12" fill="%s">Hours since sleep onset. Line = SpO2, %s. Pink zone = below 90%%; darker shading = time the line spent there.</text>' % (
         2 * PH + 22, MUTED, ("%g-minute rolling median" % SMOOTH_MIN) if SMOOTH_MIN else "readings")
     open(os.path.join(OUT, "person_%s.svg" % label), "w").write(
         '<svg width="%d" height="%d" xmlns="http://www.w3.org/2000/svg" %s><rect width="100%%" height="100%%" fill="white"/>%s%s%s</svg>' % (
