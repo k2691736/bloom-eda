@@ -2,13 +2,13 @@
 
 PARTICIPANT-LEVEL. Writes to ~/spain_figs/ask_ben/ only: view in the TRE; nothing leaves without Ben's explicit OK.
 
-Who is shown is chosen by rule, not by eye: women with 3+ adequate asleep nights at 11-14 weeks and 3+ at
-19-22 weeks; their change in mean % of asleep readings under 90% (t90) is ranked, and one candidate is taken
-nearest each rank in SPAIN_PERSON_RANKS (default 0.5,0.6,...,0.95), labelled C1, C2, ... Within each block the
-night shown is the one whose t90 is nearest her block mean (a typical night for her, not her worst).
+Who is shown: every woman with 3+ adequate asleep nights at 11-14 weeks and 3+ at 19-22 weeks, ordered by the
+rise in mean % of asleep readings under 90% (t90), largest first, labelled C1, C2, ... Within each period the night
+shown is the one whose t90 is nearest her period mean (a typical night for her, not her worst).
 
-Output per candidate: person_C<k>.svg, two continuous SpO2 lines stacked (early above mid), same hours scale,
-y 70-100%; line = 5-min rolling median (SPAIN_SMOOTH_MIN=0 for raw); area below 90% shaded. person.html shows all.
+Output: person_grid_NN.svg pages (SPAIN_ROWS_PER_PAGE women each, default 8): early nights left, mid nights right,
+same hours scale, y 70-100%; line = 5-min rolling median (SPAIN_SMOOTH_MIN=0 for raw); pink zone below 90%.
+person.html shows all pages. Aggregate summary (all eligible women) goes to ~/spain_figs/egress/summary.html.
 Run in the TRE: python3 spain_person.py 2>/dev/null && xdg-open ~/spain_figs/ask_ben/person.html
 """
 import os, bisect
@@ -64,7 +64,6 @@ if len(cands) < 10:
     print("Too few women with %d+ nights in both blocks (%d); stopping." % (MIN_NIGHTS, len(cands)))
     raise SystemExit
 cands.sort(key=lambda c: c[0])
-RANKS = [float(x) for x in os.environ.get("SPAIN_PERSON_RANKS", "0.5,0.6,0.7,0.75,0.8,0.85,0.9,0.95").split(",")]
 SMOOTH_MIN = float(os.environ.get("SPAIN_SMOOTH_MIN", "5"))  # rolling median window for the trace; 0 = raw line
 YLO, YHI = 70, 100
 typical = lambda block, mean_: min(block, key=lambda r: abs(r[1] - mean_))
@@ -122,47 +121,38 @@ def night_panel(x0, y0, w, h, r, title, block_mean, span_h, sub=None):
     return "".join(out)
 
 
-changes = [c[0] for c in cands]
-picked, sections, grid = [], [], []
-for k, q in enumerate(RANKS):
-    target = pct(changes, q)
-    c = min((c for c in cands if c[1] not in picked), key=lambda c: abs(c[0] - target), default=None)
-    if c is None:
-        break
-    change, p, me, mm, e, m, rows = c
-    picked.append(p)
+# every eligible woman, largest rise in t90 first; C1, C2, ... in that order
+ROWS_PER_PAGE = int(os.environ.get("SPAIN_ROWS_PER_PAGE", "8"))
+grid = []
+for k, (change, p, me, mm, e, m, rows) in enumerate(sorted(cands, key=lambda c: -c[0])):
     label = "C%d" % (k + 1)
-    night_e, night_m = typical(e, me), typical(m, mm)
-    span_h = max((r[2]["t1"] - r[2]["t0"]) / 3600 for r in (night_e, night_m))
-    W, PH = 1000, 300
-    note = '<text x="52" y="%d" font-size="12" fill="%s">Hours since sleep onset. Line = SpO2, %s. Pink zone = below 90%%; darker shading = time the line spent there.</text>' % (
-        2 * PH + 22, MUTED, ("%g-minute rolling median" % SMOOTH_MIN) if SMOOTH_MIN else "readings")
-    open(os.path.join(OUT, "person_%s.svg" % label), "w").write(
-        '<svg width="%d" height="%d" xmlns="http://www.w3.org/2000/svg" %s><rect width="100%%" height="100%%" fill="white"/>%s%s%s</svg>' % (
-            W, 2 * PH + 34, FONT, night_panel(0, 0, W, PH, night_e, "Early pregnancy (11-14 weeks)", me, span_h),
-            night_panel(0, PH, W, PH, night_m, "Mid-pregnancy (19-22 weeks)", mm, span_h), note))
-    line = "%s (rank %d%%): t90 %.1f%% -> %.1f%% (%+.1f points), nights %d early / %d mid" % (label, q * 100, me, mm, change, len(e), len(m))
-    print("  " + line)
-    sections.append('<h3>%s</h3><img src="person_%s.svg"><hr>' % (line, label))
-    grid.append((label, night_e, night_m, me, mm))
+    grid.append((label, typical(e, me), typical(m, mm), me, mm))
+    print("  %s: t90 %.1f%% -> %.1f%% (%+.1f points), nights %d early / %d mid" % (label, me, mm, change, len(e), len(m)))
 
-# ---- grid: all early nights left, all mid nights right ----
+# ---- grid pages: early nights left, mid nights right, ROWS_PER_PAGE women per page ----
 GW, GH, HEAD = 1400, 250, 70
 gspan = max((r[2]["t1"] - r[2]["t0"]) / 3600 for _, a, b, _, _ in grid for r in (a, b))
-body = ['<text x="%d" y="34" font-size="22" font-weight="bold" fill="%s" text-anchor="middle">Early pregnancy (11-14 weeks)</text>' % (GW // 4, INK),
-        '<text x="%d" y="34" font-size="22" font-weight="bold" fill="%s" text-anchor="middle">Mid-pregnancy (19-22 weeks)</text>' % (3 * GW // 4, INK),
-        '<line x1="%d" x2="%d" y1="%d" y2="%d" stroke="%s"/>' % (GW // 2, GW // 2, 12, HEAD + GH * len(grid), GRID)]
-for i, (label, a, b, me_, mm_) in enumerate(grid):
-    y0 = HEAD + i * GH
-    body.append(night_panel(0, y0, GW // 2, GH, a, label, me_, gspan, "Week %d: under 90%% for %.0f%% of sleep" % (a[0], a[1])))
-    body.append(night_panel(GW // 2, y0, GW // 2, GH, b, label, mm_, gspan, "Week %d: under 90%% for %.0f%% of sleep" % (b[0], b[1])))
-note_y = HEAD + GH * len(grid) + 16
-body.append('<text x="52" y="%d" font-size="12" fill="%s">Each row is one woman (C1-C%d, chosen by rank of change). x = hours since sleep onset; line = SpO2, %s; pink zone = below 90%%.</text>' % (
-    note_y, MUTED, len(grid), ("%g-minute rolling median" % SMOOTH_MIN) if SMOOTH_MIN else "readings"))
-open(os.path.join(OUT, "person_grid.svg"), "w").write(
-    '<svg width="%d" height="%d" xmlns="http://www.w3.org/2000/svg" %s><rect width="100%%" height="100%%" fill="white"/>%s</svg>' % (
-        GW, note_y + 14, FONT, "".join(body)))
-sections.insert(0, '<h2>All candidates</h2><img src="person_grid.svg" style="max-width:100%"><hr>')
+for old in os.listdir(OUT):
+    if old.startswith("person_") and old.endswith(".svg"):
+        os.remove(os.path.join(OUT, old))
+sections = []
+pages = [grid[i:i + ROWS_PER_PAGE] for i in range(0, len(grid), ROWS_PER_PAGE)]
+for pg, page in enumerate(pages, 1):
+    body = ['<text x="%d" y="34" font-size="22" font-weight="bold" fill="%s" text-anchor="middle">Early pregnancy (11-14 weeks)</text>' % (GW // 4, INK),
+            '<text x="%d" y="34" font-size="22" font-weight="bold" fill="%s" text-anchor="middle">Mid-pregnancy (19-22 weeks)</text>' % (3 * GW // 4, INK),
+            '<line x1="%d" x2="%d" y1="%d" y2="%d" stroke="%s"/>' % (GW // 2, GW // 2, 12, HEAD + GH * len(page), GRID)]
+    for i, (label, a, b, me_, mm_) in enumerate(page):
+        y0 = HEAD + i * GH
+        body.append(night_panel(0, y0, GW // 2, GH, a, label, me_, gspan, "Week %d: under 90%% for %.0f%% of sleep" % (a[0], a[1])))
+        body.append(night_panel(GW // 2, y0, GW // 2, GH, b, label, mm_, gspan, "Week %d: under 90%% for %.0f%% of sleep" % (b[0], b[1])))
+    note_y = HEAD + GH * len(page) + 16
+    body.append('<text x="52" y="%d" font-size="12" fill="%s">Each row is one woman, ordered by rise in time under 90%% (page %d of %d). x = hours since sleep onset; line = SpO2, %s; pink zone = below 90%%.</text>' % (
+        note_y, MUTED, pg, len(pages), ("%g-minute rolling median" % SMOOTH_MIN) if SMOOTH_MIN else "readings"))
+    name = "person_grid_%02d.svg" % pg
+    open(os.path.join(OUT, name), "w").write(
+        '<svg width="%d" height="%d" xmlns="http://www.w3.org/2000/svg" %s><rect width="100%%" height="100%%" fill="white"/>%s</svg>' % (
+            GW, note_y + 14, FONT, "".join(body)))
+    sections.append('<img src="%s" style="max-width:100%%"><hr>' % name)
 
 # ---- summary across all eligible women (AGGREGATE: medians need 10+ women; saved to egress/) ----
 BIN_MIN, HOURS = 15, 7
@@ -265,6 +255,6 @@ open(os.path.join(EG, "summary.html"), "w").write('<html><body style="font-famil
     '<img src="summary_early_mid_distribution.svg"><pre>%s</pre><p>AGGREGATE (medians and shares over %d women).</p></body></html>' % ("\n".join(summary_lines), len(cands)))
 
 html = os.path.join(OUT, "person.html")
-open(html, "w").write('<html><body style="font-family:Arial">%s<p>PARTICIPANT-LEVEL. Keep in the TRE unless Ben approves. '
-                      'Women ranked by change in t90 (11-14 vs 19-22 weeks); rank = position in that ranking.</p></body></html>' % "".join(sections))
-print("saved %d candidates + person_grid.svg to %s (open person.html); summary in %s (open summary.html)" % (len(grid), OUT, EG))
+open(html, "w").write('<html><body style="font-family:Arial">%s<p>PARTICIPANT-LEVEL. %d women with 3+ adequate nights at both 11-14 and 19-22 weeks; '
+                      'each row shows her most typical night in each period.</p></body></html>' % ("".join(sections), len(grid)))
+print("saved %d women on %d grid pages to %s (open person.html); summary in %s (open summary.html)" % (len(grid), len(pages), OUT, EG))
