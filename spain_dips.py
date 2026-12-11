@@ -229,7 +229,9 @@ def flag_line(vals, cut):
     k = sum(x >= cut for x in vals)
     if len(vals) < MIN_SUMMARY:
         return "-"
-    return "%s/%d (%s)" % (show(k), len(vals), ("%.0f%%" % (100 * k / len(vals))) if k >= MIN_N else "-")
+    if k < MIN_N or len(vals) - k < MIN_N:  # either count under 5 can be worked out from the other
+        return "suppressed/%d" % len(vals)
+    return "%d/%d (%.0f%%)" % (k, len(vals), 100 * k / len(vals))
 
 
 def block_table(bm, key, cuts, keep=None):
