@@ -162,6 +162,17 @@ def dictionary():
     return entries
 
 
+def answer_counts(counts, total, order):
+    """Answers given by 5+ people, plus 'other answers'. If 'other' would be 1-4 (so it could be worked out
+    by subtraction), the smallest named answers join it until it is 5+ or nothing is named."""
+    named = sorted(((k, n) for k, n in counts.items() if n >= 5), key=lambda kv: kv[1])
+    rest = total - sum(n for _, n in named)
+    while named and 0 < rest < 5:
+        rest += named.pop(0)[1]
+    named.sort(key=order)
+    return "; ".join(["%s: %d" % (str(k)[:40], n) for k, n in named] + (["other answers: %s" % show(rest)] if rest else []))
+
+
 def describe(col, vals):
     """How a survey column is answered: type, answered, and answer counts or median. No free text, no IDs."""
     vals = [str(v).strip() for v in vals if not missing(v)]
@@ -179,16 +190,12 @@ def describe(col, vals):
     if len(nums) == len(vals):
         if len(counts) <= MAX_LEVELS:
             # only answers given by 5+ people are named: a rare answer (e.g. one blood level) is one person's value
-            levels = sorted(((k, n) for k, n in counts.items() if n >= 5), key=lambda kv: float(kv[0]))
-            rest = len(vals) - sum(n for _, n in levels)
-            return "number (coded)", "; ".join(["%s: %d" % kv for kv in levels] + (["other answers: %s" % show(rest)] if rest else []))
+            return "number (coded)", answer_counts(counts, len(vals), lambda kv: float(kv[0]))
         return "number", summ(nums)
     if sum(day(v) is not None for v in vals) == len(vals):
         return "date", ""
     if len(counts) <= MAX_LEVELS:
-        big = [(k, n) for k, n in counts.most_common() if n >= 5]
-        rest = len(vals) - sum(n for _, n in big)
-        return "text (categories)", "; ".join(["%s: %d" % (k[:40], n) for k, n in big] + (["other answers: %s" % show(rest)] if rest else []))
+        return "text (categories)", answer_counts(counts, len(vals), lambda kv: -kv[1])
     return "text (free, %s distinct; not shown)" % show(len(counts)), ""
 
 
