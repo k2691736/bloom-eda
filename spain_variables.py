@@ -6,10 +6,12 @@
   how many answered, and answer counts for coded questions
 
 Names and aggregates only: counts under 5 print as "<5", no free text, identifier-like columns not read,
-medians only for 10+. Writes ~/spain_variables/ (summary.txt, survey_variables.csv, data_variables.csv).
-Run in the TRE: python3 spain_variables.py   (SPAIN_SDK_WALK=0 skips listing every SDK file, which takes a few minutes)
+medians only for 10+. Writes ~/spain_variables/ (summary_<part>.txt, survey_variables.csv, data_variables.csv).
+Run in the TRE: python3 spain_variables.py [data|survey]   (no argument = both; survey alone takes seconds)
+SDK folders are listed for 15 people spread across the list (SPAIN_SDK_PEOPLE=0 lists everyone: over an hour).
 """
-import os, re, csv, collections
+import os, re, sys, csv, collections
+from concurrent.futures import ThreadPoolExecutor
 from common import show, summ, header, missing, day, read_csv, load_json
 import spain_common as sc
 
@@ -20,7 +22,8 @@ MAX_BYTES = 100 * 2 ** 20  # skip sample files bigger than this
 MAX_LEVELS = 12           # answer counts shown for columns with up to this many distinct answers
 ID_LIKE = re.compile(r"mrn|name|email|phone|mobile|address|postcode|zip|birth|dob|nhs|uuid|ip_?addr|(^|[\s_])id$|participant.?id|record.?id|subject", re.I)
 PERSON = re.compile(r"^[A-Za-z]{1,5}[-_]?\d+$")
-SDK_WALK = os.environ.get("SPAIN_SDK_WALK", "1") != "0"
+SDK_PEOPLE = int(os.environ.get("SPAIN_SDK_PEOPLE", "15"))  # people whose SDK folders are listed (0 = everyone, slow)
+WORKERS = 8               # folders listed at the same time (read-only; network drive waits, not CPU)
 lines = []
 
 
@@ -68,16 +71,20 @@ def file_vars(path):
     return key_paths(obj) if obj is not None else {"(not json)": {"-"}}
 
 
-def data_folder(top, rows):
-    """Walk one top-level folder: file types (digits hidden) with people (first-level folders) and files."""
-    base = os.path.join(sc.ROOT, top)
-    people, files, samples, closed = collections.defaultdict(set), collections.Counter(), collections.defaultdict(list), set()
-    for root, dirs, fs in os.walk(base, onerror=lambda e: closed.add(e.filename)):
+def walk(base, top, first, sdk_ok, closed):
+    """File types under one first-level folder (or the top level when first is None). Lists names only."""
+    people, files, samples, sdk_types = collections.defaultdict(set), collections.Counter(), collections.defaultdict(list), set()
+    start = os.path.join(base, first) if first else base
+    for root, dirs, fs in os.walk(start, onerror=lambda e: closed.add(e.filename)):
         rel = os.path.relpath(root, base)
         parts = [] if rel == "." else rel.split(os.sep)
+        if first is None:
+            dirs[:] = []  # first-level folders are walked separately
         if top == "Survey" and parts[:1] == ["_csv"]:
+            dirs[:] = []
             continue
-        if not SDK_WALK and len(parts) > 1 and parts[1] in sc.SDK_DIRS:
+        in_sdk = any(p in sc.SDK_DIRS for p in parts[1:])
+        if in_sdk and not sdk_ok:
             dirs[:] = []
             continue
         # person = first folder named like sa-337 / LDN-1001 (BYOD has a container folder above them)
@@ -88,8 +95,30 @@ def data_folder(top, rows):
             if who is not None:
                 people[t].add(parts[who])
             files[t] += 1
+            if in_sdk:
+                sdk_types.add(t)
             if len(samples[t]) < SAMPLES and (f.endswith(".json") or f.endswith(".csv")):
                 samples[t].append(os.path.join(root, f))
+    return people, files, samples, sdk_types
+
+
+def data_folder(top, rows):
+    """One top-level folder: file types (digits hidden) with people and files, walked 8 folders at a time.
+    SDK folders (about 250k small files) are listed for an even spread of SDK_PEOPLE people only."""
+    base = os.path.join(sc.ROOT, top)
+    people, files, samples, closed, sdk_types = collections.defaultdict(set), collections.Counter(), collections.defaultdict(list), set(), set()
+    firsts = sorted(d for d in os.listdir(base) if os.path.isdir(os.path.join(base, d)))
+    persons = [d for d in firsts if PERSON.match(d)]
+    step = max(1, len(persons) // SDK_PEOPLE) if SDK_PEOPLE else 1
+    sdk_sample = set(persons[::step][:SDK_PEOPLE]) if SDK_PEOPLE else set(persons)
+    jobs = [(None, False)] + [(d, d in sdk_sample or d not in persons) for d in firsts]
+    with ThreadPoolExecutor(WORKERS) as pool:
+        for pp, ff, ss, st in pool.map(lambda j: walk(base, top, j[0], j[1], closed), jobs):
+            for t in ff:
+                people[t] |= pp[t]
+                files[t] += ff[t]
+                samples[t] = (samples[t] + ss[t])[:SAMPLES]
+            sdk_types |= st
     header("%s: %d file types%s" % (top, len(files), ", %s folders did not open" % show(len(closed)) if closed else ""))
     lines.append("\n== %s" % top)
     shown = sorted(t for t, _ in files.most_common(MAX_TYPES))
@@ -97,6 +126,8 @@ def data_folder(top, rows):
         out("  (showing the %d file types with most files; %d more not shown: file names probably hold IDs not hidden)" % (MAX_TYPES, len(files) - MAX_TYPES))
     for t in shown:
         np = show(len(people[t])) if people[t] else "-"
+        if t in sdk_types and SDK_PEOPLE:
+            np += " of %d sampled" % len(sdk_sample)
         out("  %s: people %s | files %s" % (t, np, show(files[t])))
         found = {}
         for p in samples[t]:
@@ -202,7 +233,8 @@ def save(name, head, rows):
 os.makedirs(OUT, exist_ok=True)
 out("Spain (GLUCO_CGM) variables under %s. Names and aggregates only (<5 hidden)." % sc.ROOT)
 data_rows, survey_rows = [], []
-for top in sorted(os.listdir(sc.ROOT)):
+part = sys.argv[1] if len(sys.argv) > 1 else "all"
+for top in (sorted(os.listdir(sc.ROOT)) if part in ("all", "data") else []):
     fp = os.path.join(sc.ROOT, top)
     if not os.path.isdir(fp):
         continue
@@ -213,11 +245,14 @@ for top in sorted(os.listdir(sc.ROOT)):
         continue
     data_folder(top, data_rows)
 try:
-    surveys(survey_rows)
+    if part in ("all", "survey"):
+        surveys(survey_rows)
 except OSError as e:
     out("survey folder not readable: %s" % type(e).__name__)
-save("data_variables.csv", ["folder", "file type", "people", "files", "variable", "value type"], data_rows)
-save("survey_variables.csv", ["table", "column", "form", "label", "field type", "choices", "answered", "answer type", "answers"], survey_rows)
-with open(os.path.join(OUT, "summary.txt"), "w", encoding="utf-8") as f:
+if data_rows:
+    save("data_variables.csv", ["folder", "file type", "people", "files", "variable", "value type"], data_rows)
+if survey_rows:
+    save("survey_variables.csv", ["table", "column", "form", "label", "field type", "choices", "answered", "answer type", "answers"], survey_rows)
+with open(os.path.join(OUT, "summary_%s.txt" % part), "w", encoding="utf-8") as f:
     f.write("\n".join(lines) + "\n")
 print("\nsaved to", OUT)
