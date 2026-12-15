@@ -6,8 +6,9 @@ No IDs or calendar dates are shown: the person is labelled by rank, days are cou
 Who: open Garmin folders ranked by number of API data types (most first); SPAIN_PERSON=N picks rank N (default 1).
 For each API type (api/<type>/) and SDK signal (from the file name ending, e.g. *_spo2.json):
 files, days with data, % of her wear span (first to last day of any data), first and last day, longest gap.
-Daily shade in the grid = that day's sample count / her 90th percentile day for that type (capped at 100%).
-SDK files are many and slow: SPAIN_SDK=0 skips them.
+Daily shade in the grid = that day's count / her 90th percentile day for that type (capped at 100%).
+Count = API samples; SDK files (only the first 8 KB of each SDK file is read, for its first timestamp: full reads take hours).
+SPAIN_SDK=0 skips SDK.
 Run in the TRE: python3 spain_completeness.py && xdg-open ~/spain_figs/ask_ben/completeness.html
 """
 import os, re, sys, time, collections
@@ -20,7 +21,7 @@ OUT = os.path.join(os.path.expanduser("~"), "spain_figs", "ask_ben")
 os.makedirs(OUT, exist_ok=True)
 RANK = int(os.environ.get("SPAIN_PERSON", "1"))
 SDK = os.environ.get("SPAIN_SDK", "1") != "0"
-WORKERS = 8
+WORKERS = 24  # the VM has 32 CPUs; the wait is the network drive
 SDK_SIG = re.compile(r"_([A-Za-z][A-Za-z0-9]*)\.json$")
 INK, MUTED, GRID, GREEN = "#1A1F36", "#6B7280", "#E5E7EB", "#1B7F5A"
 FONT = 'font-family="Arial, Liberation Sans, Helvetica, sans-serif"'
@@ -71,25 +72,36 @@ def api_days(obj, days):
     days[d] += max((len(m) for m in maps), default=1)
 
 
-def sdk_days(obj, days):
-    for _, tk, recs in sc.series(sc.unwrap(obj), "sdk"):
-        for r in recs:
-            t = sc.to_epoch(r.get(tk))
-            d = day_of(t) if t is not None else None
-            if d:
-                days[d] += 1
+FIRST_TIME = re.compile(r'\\?"(?:%s)\\?"\s*:\s*\\?"?([0-9][0-9T:.+\-Z ]*)' % "|".join(sc.TIME_KEYS))
+
+
+def sdk_day(fp, days):
+    """Day of the first timestamp in the first 8 KB of an SDK file (full parse only if none found there)."""
+    try:
+        with open(fp, encoding="utf-8", errors="ignore") as f:
+            m = FIRST_TIME.search(f.read(8192))
+    except OSError:
+        return
+    t = sc.to_epoch(m.group(1).strip()) if m else None
+    if t is None:
+        for _, tk, recs in sc.series(sc.unwrap(load_json(fp)), "sdk"):
+            t = sc.to_epoch(recs[0].get(tk))
+            break
+    d = day_of(t) if t is not None else None
+    if d:
+        days[d] += 1
 
 
 def files_under(d):
     return [os.path.join(r, f) for r, _, fs in os.walk(d) for f in fs if f.endswith(".json")]
 
 
-def read_type(files, fn):
+def read_type(files, fn, raw=False):
     days = collections.Counter()
 
     def one(fp):
         c = collections.Counter()
-        fn(load_json(fp), c)
+        fn(fp, c) if raw else fn(load_json(fp), c)
         return c
     with ThreadPoolExecutor(WORKERS) as ex:
         for c in ex.map(one, files):
@@ -114,7 +126,7 @@ if SDK:
             by_sig[m.group(1) if m else "other"].append(fp)
     for s in sorted(by_sig):
         sys.stderr.write("  SDK %s: %d files (%.0f s)\n" % (s, len(by_sig[s]), time.time() - t0))
-        types[("SDK", s)] = (len(by_sig[s]), read_type(by_sig[s], sdk_days))
+        types[("SDK", s)] = (len(by_sig[s]), read_type(by_sig[s], sdk_day, raw=True))
 
 # ---------- summary ----------
 all_days = [d for _, c in types.values() for d in c]
@@ -157,9 +169,9 @@ for i, (src, name, nf, nd, pc, a, b, g, c) in enumerate(rows):
     full = pct(sorted(c.values()), .9) if c else 1
     for d, n in c.items():
         op = min(1, n / full) if full else 1
-        svg.append('<rect x="%d" y="%d" width="%d" height="12" fill="%s" fill-opacity="%.2f"><title>day %d: %d samples</title></rect>'
+        svg.append('<rect x="%d" y="%d" width="%d" height="12" fill="%s" fill-opacity="%.2f"><title>day %d: %d</title></rect>'
                    % (LEFT + (rel(d) - 1) * CELL, y, CELL, GREEN, max(op, .15), rel(d), n))
-svg.append('<text x="%d" y="%d" fill="%s">Day 1 = first day of any Garmin data. Shade = samples that day vs her 90th percentile day for that type.</text>'
+svg.append('<text x="%d" y="%d" fill="%s">Day 1 = first day of any Garmin data. Shade = samples (API) or files (SDK) that day vs her 90th percentile day for that type.</text>'
            % (LEFT, H - 8, MUTED))
 svg.append("</svg>")
 html = ['<!doctype html><meta charset="utf-8"><title>Completeness %s</title><body style="font-family:Arial,sans-serif;color:%s">' % (label, INK),
