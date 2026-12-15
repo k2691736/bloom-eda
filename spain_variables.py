@@ -15,6 +15,7 @@ import spain_common as sc
 
 OUT = os.path.expanduser("~/spain_variables")
 SAMPLES = 3               # files opened per file type
+MAX_TYPES = 150           # file types shown per folder (most files first); a safety stop if names do not collapse
 MAX_BYTES = 100 * 2 ** 20  # skip sample files bigger than this
 MAX_LEVELS = 12           # answer counts shown for columns with up to this many distinct answers
 ID_LIKE = re.compile(r"mrn|name|email|phone|mobile|address|postcode|zip|birth|dob|nhs|uuid|ip_?addr|^id$|_id$|participant.?id|record.?id|subject", re.I)
@@ -25,7 +26,9 @@ lines = []
 
 def mask(name):
     """Digits hidden (IDs, dates, timestamps), except short runs after a letter (spo2, hrv5). UUIDs and hex IDs hidden whole."""
-    name = re.sub(r"(?<![A-Za-z0-9])(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{4,}(?![A-Za-z0-9])", "#", str(name))
+    name = re.sub(r"(?<![A-Za-z])(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)(?![a-z])", "<mon>", str(name))
+    name = re.sub(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", "#", name)
+    name = re.sub(r"(?<![A-Za-z0-9])(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{4,}(?![A-Za-z0-9])", "#", name)
     return re.sub(r"(?<![A-Za-z])\d+|\d{3,}", "#", name)
 
 
@@ -89,7 +92,10 @@ def data_folder(top, rows):
                 samples[t].append(os.path.join(root, f))
     header("%s: %d file types%s" % (top, len(files), ", %s folders did not open" % show(len(closed)) if closed else ""))
     lines.append("\n== %s" % top)
-    for t in sorted(files):
+    shown = sorted(t for t, _ in files.most_common(MAX_TYPES))
+    if len(files) > MAX_TYPES:
+        out("  (showing the %d file types with most files; %d more not shown: file names probably hold IDs not hidden)" % (MAX_TYPES, len(files) - MAX_TYPES))
+    for t in shown:
         np = show(len(people[t])) if people[t] else "-"
         out("  %s: people %s | files %s" % (t, np, show(files[t])))
         found = {}
