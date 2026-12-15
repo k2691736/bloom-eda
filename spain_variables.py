@@ -18,7 +18,7 @@ SAMPLES = 3               # files opened per file type
 MAX_TYPES = 150           # file types shown per folder (most files first); a safety stop if names do not collapse
 MAX_BYTES = 100 * 2 ** 20  # skip sample files bigger than this
 MAX_LEVELS = 12           # answer counts shown for columns with up to this many distinct answers
-ID_LIKE = re.compile(r"mrn|name|email|phone|mobile|address|postcode|zip|birth|dob|nhs|uuid|ip_?addr|^id$|_id$|participant.?id|record.?id|subject", re.I)
+ID_LIKE = re.compile(r"mrn|name|email|phone|mobile|address|postcode|zip|birth|dob|nhs|uuid|ip_?addr|(^|[\s_])id$|participant.?id|record.?id|subject", re.I)
 PERSON = re.compile(r"^[A-Za-z]{1,5}[-_]?\d+$")
 SDK_WALK = os.environ.get("SPAIN_SDK_WALK", "1") != "0"
 lines = []
@@ -147,8 +147,10 @@ def describe(col, vals):
     counts = collections.Counter(vals)
     if len(nums) == len(vals):
         if len(counts) <= MAX_LEVELS:
-            levels = sorted(counts.items(), key=lambda kv: float(kv[0]))
-            return "number (coded)", "; ".join("%s: %s" % (k, show(n)) for k, n in levels)
+            # only answers given by 5+ people are named: a rare answer (e.g. one blood level) is one person's value
+            levels = sorted(((k, n) for k, n in counts.items() if n >= 5), key=lambda kv: float(kv[0]))
+            rest = len(vals) - sum(n for _, n in levels)
+            return "number (coded)", "; ".join("%s: %d" % kv for kv in levels) + ("; other answers: %s" % show(rest) if rest else "")
         return "number", summ(nums)
     if sum(day(v) is not None for v in vals) == len(vals):
         return "date", ""
