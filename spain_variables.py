@@ -18,13 +18,15 @@ SAMPLES = 3               # files opened per file type
 MAX_BYTES = 100 * 2 ** 20  # skip sample files bigger than this
 MAX_LEVELS = 12           # answer counts shown for columns with up to this many distinct answers
 ID_LIKE = re.compile(r"mrn|name|email|phone|mobile|address|postcode|zip|birth|dob|nhs|uuid|ip_?addr|^id$|_id$|participant.?id|record.?id|subject", re.I)
+PERSON = re.compile(r"^[A-Za-z]{1,5}[-_]?\d+$")
 SDK_WALK = os.environ.get("SPAIN_SDK_WALK", "1") != "0"
 lines = []
 
 
 def mask(name):
-    """Digits hidden (IDs, dates, timestamps), except short runs after a letter (spo2, hrv5)."""
-    return re.sub(r"(?<![A-Za-z])\d+|\d{3,}", "#", str(name))
+    """Digits hidden (IDs, dates, timestamps), except short runs after a letter (spo2, hrv5). UUIDs and hex IDs hidden whole."""
+    name = re.sub(r"(?<![A-Za-z0-9])(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{4,}(?![A-Za-z0-9])", "#", str(name))
+    return re.sub(r"(?<![A-Za-z])\d+|\d{3,}", "#", name)
 
 
 def out(s=""):
@@ -75,17 +77,21 @@ def data_folder(top, rows):
         if not SDK_WALK and len(parts) > 1 and parts[1] in sc.SDK_DIRS:
             dirs[:] = []
             continue
-        where = "/".join(mask(p) for p in parts[1:]) if len(parts) > 1 else ""
+        # person = first folder named like sa-337 / LDN-1001 (BYOD has a container folder above them)
+        who = next((i for i, p in enumerate(parts) if PERSON.match(p)), None)
+        where = "/".join(mask(p) for i, p in enumerate(parts) if i != who and (who is not None or i > 0))
         for f in fs:
             t = (where + "/" if where else "") + mask(f)
-            people[t].add(parts[0] if parts else "(top level)")
+            if who is not None:
+                people[t].add(parts[who])
             files[t] += 1
             if len(samples[t]) < SAMPLES and (f.endswith(".json") or f.endswith(".csv")):
                 samples[t].append(os.path.join(root, f))
     header("%s: %d file types%s" % (top, len(files), ", %s folders did not open" % show(len(closed)) if closed else ""))
     lines.append("\n== %s" % top)
     for t in sorted(files):
-        out("  %s: people %s | files %s" % (t, show(len(people[t])), show(files[t])))
+        np = show(len(people[t])) if people[t] else "-"
+        out("  %s: people %s | files %s" % (t, np, show(files[t])))
         found = {}
         for p in samples[t]:
             try:
@@ -94,7 +100,7 @@ def data_folder(top, rows):
             except (OSError, ValueError) as e:
                 found.setdefault("(could not read: %s)" % type(e).__name__, set())
         for k in sorted(found):
-            rows.append([top, t, show(len(people[t])), show(files[t]), k, "/".join(sorted(found[k]))])
+            rows.append([top, t, np, show(files[t]), k, "/".join(sorted(found[k]))])
         if found:
             out("    " + ", ".join(sorted(found))[:3000])
 
