@@ -51,7 +51,7 @@ def key_paths(obj, prefix="", found=None, depth=0):
         return found
     if isinstance(obj, dict):
         for k, v in obj.items():
-            k = "{#}" if str(k).lstrip("-").replace(".", "").isdigit() else str(k)
+            k = "{#}" if mask(str(k)) != str(k) else str(k)  # numeric keys (time offsets) and ID keys (user IDs, UUIDs)
             key_paths(v, prefix + ("." if prefix else "") + k, found, depth + 1)
     elif isinstance(obj, list):
         for item in obj[:3]:
