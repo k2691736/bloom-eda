@@ -181,14 +181,14 @@ def describe(col, vals):
             # only answers given by 5+ people are named: a rare answer (e.g. one blood level) is one person's value
             levels = sorted(((k, n) for k, n in counts.items() if n >= 5), key=lambda kv: float(kv[0]))
             rest = len(vals) - sum(n for _, n in levels)
-            return "number (coded)", "; ".join("%s: %d" % kv for kv in levels) + ("; other answers: %s" % show(rest) if rest else "")
+            return "number (coded)", "; ".join(["%s: %d" % kv for kv in levels] + (["other answers: %s" % show(rest)] if rest else []))
         return "number", summ(nums)
     if sum(day(v) is not None for v in vals) == len(vals):
         return "date", ""
     if len(counts) <= MAX_LEVELS:
         big = [(k, n) for k, n in counts.most_common() if n >= 5]
         rest = len(vals) - sum(n for _, n in big)
-        return "text (categories)", "; ".join("%s: %d" % (k[:40], n) for k, n in big) + ("; other answers: %s" % show(rest) if rest else "")
+        return "text (categories)", "; ".join(["%s: %d" % (k[:40], n) for k, n in big] + (["other answers: %s" % show(rest)] if rest else []))
     return "text (free, %s distinct; not shown)" % show(len(counts)), ""
 
 
