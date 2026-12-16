@@ -13,7 +13,7 @@ Run in the TRE: python3 spain_persons.py && xdg-open ~/spain_figs/ask_ben/person
 import os, sys, json, pickle, statistics, collections
 from datetime import datetime, timedelta, timezone
 from common import load_json
-from dash_ui import lines, tbl, legend, heatmap, Page
+from dash_ui import lines, tbl, legend, heatmap, night_chart, Page
 import spain_common as sc
 
 VALID_DAY_H = float(os.environ.get("DASH_VALID_DAY_H", 10))
@@ -117,8 +117,15 @@ def read_person(p):
         staged = g("deepSleepDurationInSeconds") + g("lightSleepDurationInSeconds") + g("remSleepInSeconds") > 0
         gd = gday(n["night"])
         if staged and (gd not in nights or n["tst_h"] > nights[gd]["tst"]):
+            resp = rec.get("timeOffsetSleepRespiration") or {}
             nights[gd] = {"tst": n["tst_h"], "deep": g("deepSleepDurationInSeconds"), "rem": g("remSleepInSeconds"),
-                          "awake": g("awakeDurationInSeconds"), "valid": n["tst_h"] >= VALID_NIGHT_H}
+                          "awake": g("awakeDurationInSeconds"), "valid": n["tst_h"] >= VALID_NIGHT_H,
+                          # night detail for "Example nights": stage intervals, SpO2 and respiration through the night
+                          "t0": n["t0"], "t1": n["t1"], "off": n["off"],
+                          "stages": [(int(s["startTimeInSeconds"]), int(s["endTimeInSeconds"]), lvl) for lvl, segs in n["levels"].items()
+                                     if isinstance(segs, list) for s in segs if isinstance(s, dict) and "startTimeInSeconds" in s and "endTimeInSeconds" in s],
+                          "spo2": n["api_spo2"],
+                          "resp": sorted((n["t0"] + int(o), float(v)) for o, v in resp.items() if str(o).lstrip("-").isdigit() and v is not None) if isinstance(resp, dict) else []}
     return days, epochs, nights
 
 
@@ -239,6 +246,15 @@ for i, label in enumerate(types):
            "Garmin sleep records with sleep stages. Overlays show the stage hours on the same scale.", defn=True,
            overlays=[("deep", "Deep", "Dashed: hours of deep sleep."), ("rem", "REM", "Dashed: hours of REM sleep."), ("awake", "Awake", "Dashed: hours awake during the sleep period.")])
 
+    ex = [g for g in sorted(nights) if nights[g]["valid"] and nights[g]["stages"]]
+    if ex:
+        pick = sorted({ex[0], ex[len(ex) // 2], ex[-1]})  # early, middle and late in her data
+        P.view(tab, tab + "-ex", "Example nights", "Example nights: sleep stages and signals through the night", head + " Choose a night under Night.",
+               {str(g): night_chart(nights[g]) for g in pick}, None,
+               "One real night at a time (in the TRE), chosen early, midway and late in her data. Top: sleep stages from Garmin. "
+               "Below, on the same clock: SpO2 and breathing rate during sleep, where the watch recorded them. Each signal keeps its "
+               "own scale, so the panels are stacked rather than overlaid.",
+               controls=[("night", "Night", [(str(g), xfmt(g)) for g in pick])])
     wear = collections.defaultdict(lambda: [0, collections.Counter()])  # week -> [days, hour -> days worn]
     for gd, v in days.items():
         wear[gd // 7][0] += 1

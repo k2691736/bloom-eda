@@ -178,6 +178,48 @@ def timeline(bands, cuts=(), span=21):
     return "".join(out)
 
 
+STAGE_ROW = {"awake": 0, "rem": 1, "light": 2, "deep": 3}
+STAGE_CLS = {"awake": "s2", "rem": "s3", "light": "s1", "deep": "s6"}
+
+
+def night_chart(n):
+    """One night: hypnogram on top, then SpO2 and breathing rate panels on the same clock (each with its own scale).
+    n: dict with t0, t1, off (seconds east of UTC), stages [(start, end, level)], spo2 [(t, v)], resp [(t, v)]."""
+    from datetime import datetime, timezone
+    W, L, R = 760, 70, 16
+    t0, t1 = n["t0"], max(n["t1"], n["t0"] + 3600)
+    sx = lambda t: L + (W - L - R) * (t - t0) / (t1 - t0)
+    panels = [(k, lab, unit, pts) for k, lab, unit, pts in (("spo2", "SpO2", "%", n.get("spo2") or []), ("resp", "Breathing", "/min", n.get("resp") or [])) if len(pts) > 1]
+    H = 30 + 120 + 110 * len(panels) + 34
+    out = ['<svg viewBox="0 0 %d %d" role="img">' % (W, H)]
+    y = 26
+    for lvl, row in STAGE_ROW.items():
+        out.append('<text x="%d" y="%d" class="axis" text-anchor="end">%s</text>' % (L - 8, y + row * 28 + 17, lvl.upper() if lvl == "rem" else lvl))
+    for a, b, lvl in sorted(n.get("stages") or []):
+        if lvl in STAGE_ROW:
+            out.append('<rect x="%.1f" y="%d" width="%.1f" height="22" class="%s"><title>%s</title></rect>' % (
+                sx(a), y + STAGE_ROW[lvl] * 28, max(1, sx(b) - sx(a)), STAGE_CLS[lvl], lvl))
+    y += 120
+    for k, lab, unit, pts in panels:
+        vs = [v for _, v in pts]
+        lo, hi = (min(vs), max(vs)) if k != "spo2" else (min(80, min(vs)), 100)
+        hi = hi if hi > lo else lo + 1
+        y += 14
+        sy = lambda v: y + 76 - 70 * (v - lo) / (hi - lo)
+        out.append('<text x="%d" y="%d" class="lab">%s</text>' % (L, y - 2, lab))
+        for v in (lo, hi):
+            out.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" class="grid"/><text x="%d" y="%.1f" class="axis" text-anchor="end">%.0f%s</text>' % (L, W - R, sy(v), sy(v), L - 8, sy(v) + 4, v, unit))
+        out.append('<polyline points="%s" class="line %s"/>' % (" ".join("%.1f,%.1f" % (sx(t), sy(v)) for t, v in pts if t0 <= t <= t1), "s1" if k == "spo2" else "s3"))
+        y += 96
+    h = (t0 + n.get("off", 0)) // 3600 * 3600 + 3600 - n.get("off", 0)
+    while h < t1:
+        out.append('<line x1="%.1f" x2="%.1f" y1="20" y2="%d" class="grid"/><text x="%.1f" y="%d" class="axis" text-anchor="middle">%s</text>' % (
+            sx(h), sx(h), y, sx(h), y + 16, datetime.fromtimestamp(h + n.get("off", 0), tz=timezone.utc).strftime("%H:%M")))
+        h += 3600
+    out.append("</svg>")
+    return legend([(lvl.capitalize() if lvl != "rem" else "REM", STAGE_CLS[lvl], None) for lvl in STAGE_ROW]) + "".join(out)
+
+
 def glance(cards, compact=False):
     """Overview grid. cards: (big value, label, note, view id or None). Each card links to the chart behind it.
     compact: one short row of small cards (sits above a chart)."""
@@ -250,10 +292,10 @@ class Page:
         views_html = []
         for v in V:
             ovb = ['<button class="ovb" data-ov="%s" data-note="%s" aria-pressed="false">%s</button>' % (k, escape(note), escape(lab)) for k, lab, note in v["overlays"]]
-            more = ['<label class="ctl">%s <select data-ctl="%s" data-label="%s">%s</select></label>' % (escape(lab), n_, escape(lab), "".join(
-                '<option value="%s">%s</option>' % (escape(val_), escape(ol)) for val_, ol in opts)) for n_, lab, opts in v["controls"]]
-            more += ovb[1:] + (['<button class="ab" aria-pressed="false">About this chart</button>'] if v["about"] else [])
-            dig = "".join(ovb[:1]) + ('<button class="tb" aria-pressed="false">Table</button>' if v["table"] and self.tables else "")
+            ctl = "".join('<label class="ctl">%s <select data-ctl="%s" data-label="%s">%s</select></label>' % (escape(lab), n_, escape(lab), "".join(
+                '<option value="%s">%s</option>' % (escape(val_), escape(ol)) for val_, ol in opts)) for n_, lab, opts in v["controls"])
+            more = ovb[1:] + (['<button class="ab" aria-pressed="false">About this chart</button>'] if v["about"] else [])
+            dig = ctl + "".join(ovb[:1]) + ('<button class="tb" aria-pressed="false">Table</button>' if v["table"] and self.tables else "")
             if len(more) == 1:  # a menu is only worth it for two or more extras
                 dig += more[0].replace("About this chart", "About")
             elif more:
