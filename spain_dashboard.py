@@ -754,7 +754,7 @@ if sr:
          "report more sleep than Garmin records, or less, depending on how they count time in bed.",
          controls=[("item", "Item", items), ("win", "Window", [(w, w) for w in wins])])
 
-# ---------- RQ1 (sleep) and RQ6 (physical activity) across trimesters ----------
+# ---------- sleep and physical activity across pregnancy ----------
 TRI_MARKS = [(14, "2nd trimester from 14+0"), (28, "3rd trimester from 28+0")]  # standard cut-offs; change here
 
 
@@ -843,8 +843,8 @@ def timing_chart():
 
 
 if S_DUR:
-    view("sleep", "rq1", "RQ1: across trimesters", "RQ1: how sleep changes across the first and second trimesters",
-         "Garmin sleep on valid nights, by week of pregnancy. Each person counts once per week (her mean). Weeks with fewer than 10 people left out. Dashed lines mark the trimesters.",
+    view("sleep", "rq1", "Across pregnancy", "Sleep across pregnancy",
+         "Sleep on valid nights, week by week. Choose a measure. The line is the typical person; the shading shows the middle half of people.",
          {"dur": spread_chart(S_DUR, "Hours asleep", " h", refs=[(7, "7 h")]),
           "stage": multi_chart([("Deep, % of sleep", "s6", S_STAGE["deep"]), ("Light", "s1", S_STAGE["light"]), ("REM", "s3", S_STAGE["rem"])], "%", 100),
           "eff": spread_chart(S_EFF, "Sleep efficiency (asleep / sleep period)", "%", 100),
@@ -852,7 +852,8 @@ if S_DUR:
           "wakings": spread_chart(S_WAKE_N, "Awakenings per night", ""),
           "timing": timing_chart(),
           "cover": count_chart(S_DUR, "People with a valid night that week")},
-         None, "Duration, stages, efficiency, wake after sleep onset, awakenings and timing come from Garmin's sleep records "
+         None, "Each person counts once per week (her average), so people with many nights do not dominate; weeks with fewer than 10 people "
+         "are left out, and dashed lines mark the trimesters. Duration, stages, efficiency, wake after sleep onset, awakenings and timing come from Garmin's sleep records "
          "(stage totals and the sleep window). They are Garmin's estimates, not polysomnography: compare weeks, not absolute levels. "
          "Timing is plotted as hours after noon (axis labels are clock times). Coverage shows how many people are behind each week; "
          "the first trimester is thin because most watches start around week 12.", defn=True,
@@ -879,11 +880,12 @@ if A_STEPS:
                 max([c[1] for c in cal_weeks] + [1]), "", "week starting", xfmt=lambda d0: d0.strftime("%d %b"),
                 vmarks=[(monday(d0), lab) for d0, lab in HOLIDAYS]) if cal_weeks else ""),
          None, "Activity counts use valid days only, so days with the watch off most of the time do not look like inactive days.", defn=True)
-    view("activity", "rq6", "RQ6: across trimesters", "RQ6: how physical activity changes across the first and second trimesters",
-         "Garmin daily summaries on valid days, by week of pregnancy. Each person counts once per week (her mean). Weeks with fewer than 10 people left out. Dashed lines mark the trimesters.",
+    view("activity", "rq6", "Across pregnancy", "Activity across pregnancy",
+         "Activity on valid days, week by week. Choose a measure. The line is the typical person; the shading shows the middle half of people.",
          {"steps": spread_chart(A_STEPS, "Daily steps", ""), "mvpa": spread_chart(A_MVPA, "Moderate + vigorous minutes per day", " min"),
           "dist": spread_chart(A_DIST, "Distance per day", " km"), "cover": count_chart(A_STEPS, "People with a valid day that week")},
-         None, "Steps, intensity minutes (moderate plus vigorous, as Garmin counts them) and distance from the daily summaries. "
+         None, "Each person counts once per week (her average); weeks with fewer than 10 people are left out, and dashed lines mark the trimesters. "
+         "Steps, intensity minutes (moderate plus vigorous, as Garmin counts them) and distance come from the daily summaries. "
          "Coverage shows how many people are behind each week; the first trimester is thin because most watches start around week 12.", defn=True,
          controls=[("m", "Measure", [("steps", "daily steps"), ("mvpa", "intensity minutes"), ("dist", "distance"), ("cover", "people per week")])])
 
