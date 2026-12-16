@@ -426,24 +426,23 @@ n_vn = sum(any(ok and n >= recent for n, ok in r["nights"].items()) for r in ope
 n_vd = sum(any(ok and d >= recent for d, ok in r["days"].items()) for r in opened.values())
 first_rows = next((n for g, l, o, n in survey if g == "Participants" and o < 20), 0)
 second_rows = next((n for g, l, o, n in survey if g == "Participants" and 20 <= o < 33), 0)
+gw = sorted(w for w, s in ga.items() if len(s["people"]) >= MIN_N)
+gwks = list(range(gw[0], gw[-1] + 1)) if gw else []
+gval = lambda w: 100 * ga[w]["vday"] / ga[w]["poss"] if w in ga and len(ga[w]["people"]) >= MIN_N and ga[w]["vday"] >= MIN_N and ga[w]["poss"] else None
 view("overview", "glance", "At a glance", "At a glance",
-     "Key counts from this read. Click a card to open its chart.",
-     glance([(show(len(study_rows)), "enrolled", "study records", "access"),
-             ("%s of %s" % (show(n_open), show(len(folders))), "Garmin folders open", "the rest are locked for this account", "access"),
-             (show(len(any_data)), "with any Garmin data", "daily summaries or sleep", "api"),
-             (show(since["0-2 days"]), "up to date", "data from the last 2 days", "since"),
-             (show(since["over 14 days"]), "stopped sending", "nothing for over 2 weeks", "since"),
-             (show(n_vd), "with a valid day", "in the last 30 days", "ga"),
-             (show(n_vn), "with a valid night", "in the last 30 days", "nights"),
-             (show(first_rows), "first survey", "9+0 to 15+6 weeks", "surveys"),
-             (show(second_rows), "second survey", "24+0 to 30+6 weeks", "surveys")]),
-     None, "Counts under 5 show as <5. Valid day and valid night follow the definitions in the Changes and definitions tab.")
+     "Three key counts, then valid days across pregnancy. Click a box to open its chart.",
+     glance([(show(since["0-2 days"]), "up to date", "", "since"), (show(since["over 14 days"]), "stopped sending", "", "since"),
+             (show(n_vd), "with a valid day in the last 30 days", "", "ga")], compact=True) +
+     (legend([("Valid days, % of possible days", "s1", None)]) +
+      lines(gwks, [("Valid days", "s1", [gval(w) for w in gwks], None)], 100, "%", "week of pregnancy", [(a_, b_, l_) for a_, b_, l_ in WINDOWS]) if gwks else ""),
+     None, "Up to date = data from the last 2 days; stopped = nothing for over 2 weeks. The chart is the same as Over time, "
+     "By pregnancy week: % of possible days that were valid, survey windows shaded. Counts under 5 show as <5.", defn=True)
 order = ["0-2 days", "3-7 days", "8-14 days", "over 14 days"]
 SINCE_LAB = {"0-2 days": "Up to date (0-2 days)", "3-7 days": "Recent (3-7 days)", "8-14 days": "Gap (8-14 days)", "over 14 days": "Stopped (over 14 days)"}
 SINCE_CLS = {"Up to date (0-2 days)": "s1", "Recent (3-7 days)": "s3", "Gap (8-14 days)": "s6", "Stopped (over 14 days)": "s2"}
 n_since = sum(since.values())
 view("overview", "since", "Last data received", "How recently each watch sent data",
-     "People with daily Garmin data, by how many days ago their watch last sent data. Today is on the left.",
+     "People with daily Garmin data, by how many days ago their watch last sent data. Today is on the right.",
      hero(show(since["0-2 days"]), "of %s are up to date; %s have stopped sending (over 2 weeks)" % (show(n_since), show(since["over 14 days"]))) +
      timeline([("Up to date", 0, 2, since["0-2 days"], "s1"), ("Recent", 3, 7, since["3-7 days"], "s3"),
                ("Gap", 8, 14, since["8-14 days"], "s6"), ("Stopped", 15, None, since["over 14 days"], "s2")],

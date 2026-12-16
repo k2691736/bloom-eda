@@ -159,18 +159,18 @@ def countbars(rows, total, attention=(), colours=None, lab=170):
 
 
 def timeline(bands, cuts=(), span=21):
-    """Days-back timeline: today on the left. bands: (label, first day, last day or None = open-ended, count, css class),
+    """Days-back timeline: today on the right. bands: (label, first day, last day or None = open-ended, count, css class),
     drawn as coloured stretches with the count above. cuts: (day, label) dashed markers. Counts under 5 print as "<5"."""
     W, x0, x1, y = 760, 30, 730, 92
-    sx = lambda d: x0 + (x1 - x0) * min(d, span) / span
+    sx = lambda d: x1 - (x1 - x0) * min(d, span) / span
     out = ['<svg viewBox="0 0 %d 170" role="img" style="max-height:300px;margin:auto 0">' % W]
     for lab, a, b, k, cls in bands:
-        xa, xb = sx(a), sx(span if b is None else b + 1)
+        xa, xb = sx(span if b is None else b + 1), sx(a)
         out.append('<g><title>%s: %s</title><rect x="%.1f" y="%d" width="%.1f" height="26" rx="4" class="%s"/></g>' % (escape(lab), show(k), xa + 1, y, xb - xa - 2, cls))
         out.append('<text x="%.1f" y="%d" class="big" text-anchor="middle">%s</text>' % ((xa + xb) / 2, y - 14, show(k)))
         out.append('<text x="%.1f" y="%d" class="lab" text-anchor="middle">%s</text>' % ((xa + xb) / 2, y + 46, escape(lab)))
     for d, lab in ((0, "today"), (3, "3 days ago"), (8, "8 days"), (15, "15 days"), (span, "%d+ days" % span)):
-        out.append('<text x="%.1f" y="%d" class="axis" text-anchor="%s">%s</text>' % (sx(d), y + 64, "start" if d == 0 else "end" if d == span else "middle", lab))
+        out.append('<text x="%.1f" y="%d" class="axis" text-anchor="%s">%s</text>' % (sx(d), y + 64, "end" if d == 0 else "start" if d == span else "middle", lab))
     for d, lab in cuts:
         out.append('<line x1="%.1f" x2="%.1f" y1="%d" y2="%d" class="vmark"/><text x="%.1f" y="%d" class="axis vlab" text-anchor="middle">%s</text>' % (
             sx(d), sx(d), y - 44, y + 32, sx(d), y - 48, escape(lab)))
@@ -178,13 +178,14 @@ def timeline(bands, cuts=(), span=21):
     return "".join(out)
 
 
-def glance(cards):
-    """Overview grid. cards: (big value, label, note, view id or None). Each card links to the chart behind it."""
+def glance(cards, compact=False):
+    """Overview grid. cards: (big value, label, note, view id or None). Each card links to the chart behind it.
+    compact: one short row of small cards (sits above a chart)."""
     out = []
     for big, label, note, vid in cards:
         inner = '<b>%s</b><span>%s</span><small>%s</small>' % (escape(str(big)), escape(label), escape(note))
         out.append('<a class="card" href="#%s">%s<i>open chart &rarr;</i></a>' % (vid, inner) if vid else '<div class="card">%s</div>' % inner)
-    return '<div class="glance">%s</div>' % "".join(out)
+    return '<div class="glance%s">%s</div>' % (" mini" if compact else "", "".join(out))
 
 
 def tbl(head, rows):
@@ -305,6 +306,8 @@ nav{display:flex;flex-direction:column;gap:2px;padding:12px 8px;border-right:1px
 .card{display:flex;flex-direction:column;gap:3px;padding:14px 16px;border:1px solid var(--grid);border-radius:10px;color:var(--ink2);text-decoration:none;background:var(--surface)}
 a.card:hover{border-color:var(--s1)}.card b{font-size:30px;color:var(--ink);font-variant-numeric:tabular-nums;line-height:1.1}.card span{color:var(--ink)}
 .card small{color:var(--muted);font-size:12px;min-height:1.2em}.card i{font-style:normal;font-size:12px;color:var(--s1);margin-top:4px}
+.glance.mini{grid-template-columns:repeat(auto-fit,minmax(150px,1fr));flex:none;overflow:visible;margin-bottom:10px}
+.mini .card{flex-direction:row;align-items:baseline;flex-wrap:wrap;gap:4px 8px;padding:8px 12px}.mini .card b{font-size:22px}.mini .card small,.mini .card i{display:none}
 .big{fill:var(--ink);font-size:26px;font-weight:bold;font-variant-numeric:tabular-nums}.track{fill:var(--shade)}.chart svg{flex:1;min-height:0;width:100%%;height:100%%}.fill-x{margin:auto 0;width:100%%}.fill-x svg{height:auto}
 .tablev{display:none;overflow:auto;min-height:0}.view.show-table .tablev{display:block}.view.show-table .chart{display:none}
 .about{display:none;position:absolute;top:10px;right:10px;width:min(340px,60%%);padding:12px 14px;background:var(--panel);border:1px solid var(--grid);border-radius:8px;box-shadow:0 4px 18px rgba(0,0,0,.12);color:var(--ink2)}
