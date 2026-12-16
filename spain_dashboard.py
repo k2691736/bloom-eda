@@ -572,49 +572,83 @@ if wks:
                       100, "%", "week of pregnancy", win_shades)
         return out
 
+    def share(kind, pset, thr):
+        """Weekly % of possible days (kind "day") or nights ("night") meeting a cut-off of thr hours, for people in pset.
+        None when fewer than 5 people, or fewer than 5 valid days/nights, are behind a week."""
+        st = collections.defaultdict(lambda: [set(), 0, 0])
+        for p, a_ in anchor.items():
+            r = opened.get(p)
+            if p not in pset or not r or not r["days"]:
+                continue
+            src = r["day_h"] if kind == "day" else r["night_h"]
+            dd = min(list(r["days"]) + list(r["nights"]))
+            while dd <= TODAY - timedelta(days=2):
+                w = sc.ga_week(a_, dd)
+                if 4 <= w <= 42:
+                    st[w][0].add(p)
+                    st[w][1] += 1
+                    st[w][2] += src.get(dd, 0) >= thr
+                dd += timedelta(days=1)
+        return [100 * st[w][2] / st[w][1] if len(st[w][0]) >= MIN_N and st[w][2] >= MIN_N and st[w][1] else None for w in wks]
+
+    def cutoff_variants(kind, cuts, name, extra=(), ghosts=()):
+        """{"group|cut-off": chart}. "all|x": solid line at cut-off x, the other cut-offs as one dashed overlay (key "cut")."""
+        cls, out, everyone = ["s1", "s2", "s3"], {}, set(opened)
+        lines_all = {c: share(kind, everyone, c) for c in cuts}
+        for c in cuts:
+            others = [o for o in cuts if o != c]
+            ocls = dict(zip(others, ["s5", "s6", "s3"]))
+            out["all|%g" % c] = legend([("%s (%g+ h)" % (name, c), "s1", None)] + [(n_, c_, k_) for n_, c_, _, k_ in extra] +
+                                       [("%g+ h" % o, ocls[o], "cut") for o in others]) + \
+                lines(wks, [("%s, %g+ h" % (name, c), "s1", lines_all[c], None)] + [(n_, c_, ys, k_) for n_, c_, ys, k_ in extra] +
+                      [("%g+ h" % o, ocls[o], lines_all[o], "cut") for o in others],
+                      100, "%", "week of pregnancy", win_shades, ghosts=ghosts if c == cuts[0] else ())
+            for g, (_, groups_) in GROUPS.items():
+                out["%s|%g" % (g, c)] = legend([("%s, %s" % (name, lab), cls[i], None) for i, (lab, _) in enumerate(groups_)]) + \
+                    lines(wks, [("%s, %s" % (name, lab), cls[i], share(kind, ps, c), None) for i, (lab, ps) in enumerate(groups_)],
+                          100, "%", "week of pregnancy", win_shades)
+        return out
+
+    DAY_CUTS = [VALID_DAY_H] + [c for c in (8, 10, 12, 14) if c != VALID_DAY_H]
+    NIGHT_CUTS = [VALID_NIGHT_H] + [c for c in (3, 4, 5, 6) if c != VALID_NIGHT_H]
     g_prev = [("s1", [prev["ga"].get(str(w), [None, None])[0] for w in wks])] if prev and prev.get("ga") else ()
-    chart = by_group("vday", "poss", "Valid days")
-    chart["all"] = legend([("Valid days", "s1", None), ("Still sending any data", "s3", "send")]) + \
-        lines(wks, [("Valid days", "s1", [wv(ga, "vday", w) for w in wks], None),
-                    ("Still sending any data", "s3", [wv(ga, "anyp", w, "people") for w in wks], "send")],
-              100, "%", "week of pregnancy", win_shades, ghosts=g_prev)
     view("time", "ga", "By pregnancy week", "Valid days by week of pregnancy",
          "% of possible days that were valid, among participants who had started wearing the watch and reached that week. "
-         "Weeks with fewer than 5 people left out. Survey windows shaded. Nights are in the Sleep tab.",
-         chart, None,
-         "Gestational age from %s. Survey completion is in the Surveys tab (it has a different denominator)." % (anchor_note or "-"),
-         defn=True, grouped=True,
-         overlays=[("send", "Drop-out", "Dashed: % of people who reached the week with any Garmin data. The gap above the valid line is wear too short to count; a fall in the dashed line is drop-out.")])
-
+         "Weeks with fewer than 5 people left out. Survey windows shaded. Choose what counts as a valid day; nights are in the Sleep tab.",
+         cutoff_variants("day", DAY_CUTS, "Valid days", extra=[("Still sending any data", "s3", [wv(ga, "anyp", w, "people") for w in wks], "send")], ghosts=g_prev),
+         None,
+         "A valid day needs heart-rate samples in at least the chosen number of clock hours. Other cut-offs shows the same line for the "
+         "other choices, so you can see how much the result depends on the definition. Gestational age from %s." % (anchor_note or "-"),
+         grouped=True, controls=[("cut", "Valid day", [("%g" % c, "%g+ h worn%s" % (c, " (current)" if c == VALID_DAY_H else "")) for c in DAY_CUTS])],
+         overlays=[("send", "Drop-out", "Dashed: % of people who reached the week with any Garmin data. The gap above the valid line is wear too short to count; a fall in the dashed line is drop-out."),
+                   ("cut", "Other cut-offs", "Dashed: the same line for the other valid-day cut-offs.")])
     # sleep tab: at a glance first (counts), then valid nights, hours asleep, usable SpO2 by week of pregnancy
     per_med = [statistics.median(h for n, h in r["night_h"].items() if r["nights"].get(n)) for r in opened.values()
                if sum(r["nights"].values()) >= 5]
     n_valid = sum(sum(r["nights"].values()) for r in opened.values())
-    n_spo2 = sum(sum(bool(r["night_spo2"].get(n)) for n, ok in r["nights"].items() if ok) for r in opened.values())
     typ = "%.1f h" % statistics.median(per_med) if len(per_med) >= MIN_N else "<5"
     sx_ = [c[0] for c in cal_weeks]
     view("sleep", "sleepglance", "Sleep at a glance", "Sleep at a glance",
          "Headline sleep counts, then people with a valid night each calendar week. Click a box to open its chart.",
-         glance([(show(n_vn), "with a valid night", "in the last 30 days", "nights"),
-                 (typ, "typical hours asleep", "median of each person's median, valid nights", "asleep"),
-                 (show(n_valid), "valid nights recorded", "all people, all weeks", "nights"),
-                 (show(n_spo2), "valid nights with usable SpO2", "enough overnight readings", "spo2")], compact=False) +
+         glance([(show(n_vn), "with a valid night in the last 30 days", "", "nights"),
+                 (typ, "typical hours asleep", "", "asleep"),
+                 (show(n_valid), "valid nights recorded", "", "nights")], compact=True) +
          (legend([("People with a valid night that week", "s1", None)]) +
           lines(sx_, [("With a valid night", "s1", [None if small(c[3]) else c[3] for c in cal_weeks], None)],
                 max([c[1] for c in cal_weeks] + [1]), "", "week starting", xfmt=lambda d0: d0.strftime("%d %b"),
                 vmarks=[(monday(d0), lab) for d0, lab in HOLIDAYS]) if sx_ else ""),
-         None, "Counts under 5 show as <5. Typical hours asleep uses people with at least 5 valid nights. The chart's top is the "
-         "number of people who had started wearing the watch, so the space above the line is people without a valid night that week.", defn=True)
-
-    # valid nights, hours asleep, usable SpO2 by week of pregnancy
+         None, "Typical hours asleep = median of each person's median on valid nights (people with 5+ valid nights). Counts under 5 show "
+         "as <5. The chart's top is the number of people who had started wearing the watch, so the space above the line is people "
+         "without a valid night that week.", defn=True)
     n_prev = [("s1", [prev["ga"].get(str(w), [None, None])[1] for w in wks])] if prev and prev.get("ga") else ()
-    chart = by_group("vnight", "poss", "Valid nights")
-    chart["all"] = legend([("Valid nights", "s1", None)]) + lines(wks, [("Valid nights", "s1", [wv(ga, "vnight", w) for w in wks], None)],
-                                                                  100, "%", "week of pregnancy", win_shades, ghosts=n_prev)
     view("sleep", "nights", "Valid nights", "Valid nights by week of pregnancy",
-         "% of possible nights with a valid sleep record, among participants who had started and reached that week. Weeks with fewer than 5 people left out.",
-         chart, None, "A night counts when Garmin recorded staged sleep of at least the valid-night length. Missing nights are "
-         "mostly the watch not worn in bed, or worn too loosely for staging.", defn=True, grouped=True)
+         "% of possible nights with a valid sleep record, among participants who had started and reached that week. "
+         "Weeks with fewer than 5 people left out. Choose what counts as a valid night.",
+         cutoff_variants("night", NIGHT_CUTS, "Valid nights", ghosts=n_prev), None,
+         "A night counts when Garmin recorded staged sleep of at least the chosen number of hours. Other cut-offs shows the same line "
+         "for the other choices. Missing nights are mostly the watch not worn in bed, or worn too loosely for staging.",
+         grouped=True, controls=[("cut", "Valid night", [("%g" % c, "%g+ h asleep%s" % (c, " (current)" if c == VALID_NIGHT_H else "")) for c in NIGHT_CUTS])],
+         overlays=[("cut", "Other cut-offs", "Dashed: the same line for the other valid-night cut-offs.")])
 
     def hrs(st, w):
         s = st.get(w)

@@ -279,7 +279,8 @@ class Page:
     def view(self, tab, vid, label, title, sub, chart, table=None, about="", defn=False, overlays=(), controls=(), grouped=False):
         """chart: html, or {variant key: html} chosen by controls [(name, label, [(value, label)])]; key = values joined by "|".
         overlays: (key, button label, one-line note shown while on). One overlay at a time.
-        grouped: chart = {group value: html} ("all" = no grouping), switched by the page-wide Group by menu."""
+        grouped: chart = {group value: html} ("all" = no grouping), switched by the page-wide Group by menu.
+        grouped with controls: keys are "group|control values" (e.g. "all|4")."""
         self.views.append(dict(id=vid, tab=tab, label=label, title=title, sub=sub, chart=chart, table=table, about=about, defn=defn,
                                overlays=list(overlays), controls=list(controls), grouped=grouped))
 
@@ -304,7 +305,7 @@ class Page:
             elif more:
                 dig += '<details class="more"><summary>More</summary><div class="pop">%s</div></details>' % "".join(more)
             if isinstance(v["chart"], dict):
-                default = "all" if v["grouped"] else "|".join(opts[0][0] for _, _, opts in v["controls"])
+                default = "|".join((["all"] if v["grouped"] else []) + [opts[0][0] for _, _, opts in v["controls"]])
                 chart = "".join('<div class="variant" data-key="%s"%s>%s</div>' % (escape(k), "" if k == default else " hidden", h_) for k, h_ in v["chart"].items())
             else:
                 chart = v["chart"]
@@ -404,8 +405,7 @@ document.querySelectorAll('.view').forEach(view=>{
   if(on){b.setAttribute('aria-pressed','true');view.querySelectorAll('.ov[data-ov="'+b.dataset.ov+'"]').forEach(e=>e.classList.add('on'));}
   note.textContent=on?b.dataset.note:'';});
  const sels=[...view.querySelectorAll('select[data-ctl]')];
- sels.forEach(s=>s.onchange=()=>{const k=sels.map(x=>x.value).join('|');
-  view.querySelectorAll('.variant').forEach(d=>d.hidden=d.dataset.key!==k);state(view);});
+ sels.forEach(s=>s.onchange=()=>update(view));
  const tb=view.querySelector('.tb');if(tb)tb.onclick=()=>{const on=!view.classList.contains('show-table');view.classList.toggle('show-table',on);tb.setAttribute('aria-pressed',on);};
  const ab=view.querySelector('.ab');if(ab)ab.onclick=()=>{const on=!view.classList.contains('show-about');view.classList.toggle('show-about',on);ab.setAttribute('aria-pressed',on);};});
 function state(view){const parts=[];const g=document.getElementById('grp');
@@ -415,10 +415,14 @@ function state(view){const parts=[];const g=document.getElementById('grp');
 document.addEventListener('click',e=>document.querySelectorAll('details.more[open]').forEach(d=>{if(!d.contains(e.target))d.open=false;}));
 document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return;const i=V.indexOf(cur());
  if(e.key==='ArrowRight')location.hash=V[(i+1)%%V.length].id;if(e.key==='ArrowLeft')location.hash=V[(i-1+V.length)%%V.length].id;});
-const grp=document.getElementById('grp');if(grp)grp.onchange=()=>{
- document.querySelectorAll('.view[data-grouped]').forEach(view=>{const ks=[...view.querySelectorAll('.variant')].map(d=>d.dataset.key);
-  const k=ks.includes(grp.value)?grp.value:'all';view.querySelectorAll('.variant').forEach(d=>d.hidden=d.dataset.key!==k);
-  view.querySelectorAll('.ovb').forEach(b=>{b.hidden=k!=='all';if(k!=='all'&&b.getAttribute('aria-pressed')==='true')b.click();});state(view);});};
+function update(view){const ks=[...view.querySelectorAll('.variant')].map(d=>d.dataset.key);if(!ks.length)return;
+ const sv=[...view.querySelectorAll('select[data-ctl]')].map(x=>x.value);const g=document.getElementById('grp');
+ let k=(view.dataset.grouped?[g?g.value:'all']:[]).concat(sv).join('|');
+ if(!ks.includes(k)&&view.dataset.grouped){k=['all'].concat(sv).join('|');}
+ view.querySelectorAll('.variant').forEach(d=>d.hidden=d.dataset.key!==k);
+ const grouped=view.dataset.grouped&&!k.startsWith('all');
+ view.querySelectorAll('.ovb').forEach(b=>{b.hidden=grouped;if(grouped&&b.getAttribute('aria-pressed')==='true')b.click();});state(view);}
+const grp=document.getElementById('grp');if(grp)grp.onchange=()=>document.querySelectorAll('.view[data-grouped]').forEach(update);
 const cmp=document.getElementById('cmp');if(cmp)cmp.onclick=()=>{const on=!document.body.classList.contains('compare');
  document.body.classList.toggle('compare',on);cmp.setAttribute('aria-pressed',on);};
 window.addEventListener('hashchange',show);show();
