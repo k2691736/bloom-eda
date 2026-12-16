@@ -163,21 +163,19 @@ def read_all():
     except (OSError, PermissionError):
         srows = []
     n_study = len(srows)
-    enrol_week, model, model_col = collections.Counter(), {}, None
+    enrol_week, study_groups = collections.Counter(), {}
     if srows:
         ec = next((c for c in srows[0] if re.search(r"creation", c, re.I)), None) or date_col(srows)
         for row in srows:
             d0 = day(row.get(ec)) if ec else None
             if d0:
                 enrol_week[monday(d0)] += 1
-        for c in srows[0]:  # watch model: a model/device column with a few distinct values (not serial numbers)
-            if re.search(r"model|device|watch", c, re.I) and not re.search(r"serial|number|id$|date", c, re.I):
-                vals = {str(row.get(c)).strip() for row in srows if not missing(row.get(c))}
-                if 2 <= len(vals) <= 6:
-                    model_col = c
-                    break
-        if model_col:
-            model = {p: str(row.get(model_col)).strip() for p, row in sc.link(srows, list(opened)).items() if not missing(row.get(model_col))}
+        linked = sc.link(srows, list(opened))
+        for c in srows[0]:  # set-up fields that can group people: named explicitly, 2-4 values (participant-level, cache only)
+            if re.search(r"oedema|edema|wrist|strap", c, re.I) and not re.search(r"date|time|note|comment", c, re.I):
+                vals = {p: str(row.get(c)).strip() for p, row in linked.items() if not missing(row.get(c))}
+                if 2 <= len(set(vals.values())) <= 4:
+                    study_groups[c] = vals
 
     ids = list(opened)
     survey = []  # (group, label, order, rows)
@@ -228,7 +226,7 @@ def read_all():
     last = load_json(last_path) if os.path.exists(last_path) else None
     return dict(read_date=TODAY, folders=folders, people=people, n_study=n_study, survey=survey, anchor=anchor,
                 anchor_note=anchor_note, t1_dates=t1_dates, survey_dates=survey_dates, survey_week=survey_week,
-                enrol_week=enrol_week, model=model, model_col=model_col, root_dirs=root_dirs, root_locked=root_locked, last=last)
+                enrol_week=enrol_week, study_groups=study_groups, root_dirs=root_dirs, root_locked=root_locked, last=last)
 
 
 if USE_CACHE and os.path.exists(CACHE):
@@ -246,7 +244,7 @@ root_dirs, root_locked, last = D["root_dirs"], D["root_locked"], D["last"]
 survey_dates = D.get("survey_dates", {})  # older caches lack these: overlays then stay empty
 survey_people = {k: set(v) for k, v in survey_dates.items()}
 survey_week, enrol_week = D.get("survey_week", collections.Counter()), D.get("enrol_week", collections.Counter())
-model, model_col = D.get("model", {}), D.get("model_col")
+study_groups = D.get("study_groups", {})
 study_rows = [None] * D["n_study"]
 opened = {p: r for p, r in people.items() if r is not None}
 n_open = len(opened)
@@ -324,16 +322,26 @@ def ga_stats(pset):
 ga = ga_stats(set(opened))
 season_of = lambda d0: {12: "Dec-Feb", 1: "Dec-Feb", 2: "Dec-Feb", 3: "Mar-May", 4: "Mar-May", 5: "Mar-May",
                         6: "Jun-Aug", 7: "Jun-Aug", 8: "Jun-Aug"}.get(d0.month, "Sep-Nov")
-SPLITS = {}  # split name -> [(group label, ga stats)]
-groups = collections.defaultdict(set)
-for p, r in opened.items():
-    if r["days"]:
-        groups[season_of(min(r["days"]))].add(p)
-SPLITS["season"] = [("started " + g, ga_stats(ps)) for g, ps in sorted(groups.items()) if len(ps) >= MIN_N]
-groups = collections.defaultdict(set)
-for p, m in model.items():
-    groups[m].add(p)
-SPLITS["model"] = [(g, ga_stats(ps)) for g, ps in sorted(groups.items(), key=lambda kv: -len(kv[1])) if len(ps) >= MIN_N][:3]
+GROUPS = {}  # menu value -> (menu label, [(group label, set of people)]); only groupings with 2+ groups of 5+ people
+
+
+def add_group(key, label, member):
+    g = collections.defaultdict(set)
+    for p, v in member.items():
+        if v is not None:
+            g[v].add(p)
+    g = sorted(((k, ps) for k, ps in g.items() if len(ps) >= MIN_N), key=lambda kv: str(kv[0]))[:3]
+    if len(g) >= 2:
+        GROUPS[key] = (label, [(str(k), ps) for k, ps in g])
+
+
+add_group("season", "start season", {p: "started " + season_of(min(r["days"])) for p, r in opened.items() if r["days"]})
+add_group("setup", "pregnancy week at first Garmin day",
+          {p: ("week %d or earlier" % 12 if sc.ga_week(anchor[p], min(r["days"])) <= 12 else "week 13 or later")
+           for p, r in opened.items() if r["days"] and p in anchor})
+for c, vals in study_groups.items():
+    add_group("s:" + c, c.replace("_", " ").lower(), {p: v for p, v in vals.items() if p in opened})
+GSTATS = {k: [(lab, ga_stats(ps)) for lab, ps in groups_] for k, (_, groups_) in GROUPS.items()}
 
 # active over calendar weeks
 monday = lambda d0: d0 - timedelta(days=d0.weekday())
@@ -463,6 +471,7 @@ if SDK:
 wks = sorted(ga)
 if wks:
     wks = list(range(wks[0], wks[-1] + 1))
+    win_shades = [(a, b, l) for a, b, l in WINDOWS]
 
     def wv(st, key, w, base="poss"):
         """% for week w, or None when fewer than 5 people (or 5 events) are behind it."""
@@ -473,67 +482,55 @@ if wks:
         den = len(s[base]) if isinstance(s[base], set) else s[base]
         return 100 * num / den if num >= MIN_N else None
 
-    marks = []
-    for key, a, b, done, due in completion:
-        if due >= MIN_N and done >= MIN_N and a <= wks[-1]:
-            marks.append((min(b, wks[-1]), 100 * done / due, "%s survey: %.0f%%" % (key, 100 * done / due), "survey"))
+    def by_group(key, base, name):
+        """{group menu value: chart} with one line per group for one measure; "all" is filled by the caller."""
+        cls = ["s1", "s2", "s3"]
+        out = {}
+        for g, stats in GSTATS.items():
+            out[g] = legend([("%s, %s" % (name, lab), cls[i], None) for i, (lab, _) in enumerate(stats)]) + \
+                lines(wks, [("%s, %s" % (name, lab), cls[i], [wv(st, key, w, base) for w in wks], None) for i, (lab, st) in enumerate(stats)],
+                      100, "%", "week of pregnancy", win_shades)
+        return out
+
     g_prev = [("s1", [prev["ga"].get(str(w), [None, None])[0] for w in wks]), ("s2", [prev["ga"].get(str(w), [None, None])[1] for w in wks])] if prev and prev.get("ga") else ()
-    base = legend([("Valid days", "s1", None), ("Valid nights", "s2", None), ("Still sending any data", "s3", "send"),
-                   ("Survey completed (of due)", "s5", "survey"), ("Valid nights with 7+ h asleep", "s3", "n7")]) + \
+    chart = by_group("vnight", "poss", "Valid nights")
+    chart["all"] = legend([("Valid days", "s1", None), ("Valid nights", "s2", None), ("Still sending any data", "s3", "send")]) + \
         lines(wks, [("Valid days", "s1", [wv(ga, "vday", w) for w in wks], None), ("Valid nights", "s2", [wv(ga, "vnight", w) for w in wks], None),
-                    ("Still sending any data", "s3", [wv(ga, "anyp", w, "people") for w in wks], "send"),
-                    ("Valid nights with 7+ h asleep", "s3", [wv(ga, "n7", w, "vnight") for w in wks], "n7")],
-              100, "%", "week of pregnancy", [(a, b, l) for a, b, l in WINDOWS], marks=marks, ghosts=g_prev)
-    variants = {"none": base}
-    for split, groups_ in SPLITS.items():
-        if len(groups_) >= 2:
-            cls = ["s1", "s2", "s3"]
-            variants[split] = legend([("Valid nights, " + g, cls[i], None) for i, (g, _) in enumerate(groups_)]) + \
-                lines(wks, [("Valid nights, " + g, cls[i], [wv(st, "vnight", w) for w in wks], None) for i, (g, st) in enumerate(groups_)],
-                      100, "%", "week of pregnancy", [(a, b, l) for a, b, l in WINDOWS])
-    ctrl = [("split", "Split by", [("none", "none")] + [(k, {"season": "start season", "model": "watch model"}[k]) for k in ("season", "model") if k in variants])]
+                    ("Still sending any data", "s3", [wv(ga, "anyp", w, "people") for w in wks], "send")],
+              100, "%", "week of pregnancy", win_shades, ghosts=g_prev)
     view("time", "ga", "By pregnancy week", "Valid days and nights by week of pregnancy",
          "% of possible days that were valid, among participants who had started wearing the watch and reached that week. "
-         "Weeks with fewer than 5 people left out. Survey windows shaded.",
-         variants if len(variants) > 1 else base,
-         tbl(["Week", "People", "Valid days %", "Valid nights %", "Sending any data %", "7+ h of valid nights %"],
-             [(w, show(len(ga[w]["people"])) if w in ga else "0",
-               *["%.0f" % v if v is not None else "-" for v in (wv(ga, "vday", w), wv(ga, "vnight", w), wv(ga, "anyp", w, "people"), wv(ga, "n7", w, "vnight"))]) for w in wks]),
-         "Gestational age from %s. Overlays and the split work one at a time; overlays show with Split by = none. "
-         "Survey completion = completed / due, where due = reached the window start by the read date (open folders with a gestational age only)." % (anchor_note or "-"),
-         defn=True, overlays=[("send", "Drop-out", "Dashed: % of people who reached the week with any Garmin data. The gap above the valid lines is wear too short to count; a fall in the dashed line is drop-out."),
-                              ("survey", "Survey completion", "Diamonds: share of people due for each survey window who completed it."),
-                              ("n7", "Sleep 7+ h", "Dashed: % of valid nights with at least 7 h asleep (recommended adult sleep).")],
-         controls=ctrl if len(variants) > 1 else ())
+         "Weeks with fewer than 5 people left out. Survey windows shaded. With Group by: valid nights per group.",
+         chart, tbl(["Week", "People", "Valid days %", "Valid nights %", "Sending any data %"],
+                    [(w, show(len(ga[w]["people"])) if w in ga else "0",
+                      *["%.0f" % v if v is not None else "-" for v in (wv(ga, "vday", w), wv(ga, "vnight", w), wv(ga, "anyp", w, "people"))]) for w in wks]),
+         "Gestational age from %s. Survey completion is in the Surveys tab (it has a different denominator)." % (anchor_note or "-"),
+         defn=True, grouped=True,
+         overlays=[("send", "Drop-out", "Dashed: % of people who reached the week with any Garmin data. The gap above the valid lines is wear too short to count; a fall in the dashed line is drop-out.")])
     sp = [wv(ga, "spo2", w, "vnight") for w in wks]
     if any(v is not None for v in sp):
+        chart = by_group("spo2", "vnight", "Usable SpO2")
+        chart["all"] = legend([("Usable SpO2, % of valid nights", "s1", None)]) + lines(wks, [("Usable SpO2", "s1", sp, None)], 100, "%", "week of pregnancy", win_shades)
         view("time", "spo2", "SpO2 nights", "Valid nights with usable overnight SpO2, by week of pregnancy",
              "%% of valid nights with enough SpO2 readings (%d+ readings covering %d+ h of the night). Weeks with fewer than 5 people left out." % (sc.MIN_SPO2_READINGS, sc.MIN_SPO2_H),
-             legend([("Usable SpO2, % of valid nights", "s1", None)]) + lines(wks, [("Usable SpO2", "s1", sp, None)], 100, "%", "week of pregnancy", [(a, b, l) for a, b, l in WINDOWS]),
-             tbl(["Week", "Usable SpO2 % of valid nights"], [(w, "%.0f" % v if v is not None else "-") for w, v in zip(wks, sp)]),
+             chart, tbl(["Week", "Usable SpO2 % of valid nights"], [(w, "%.0f" % v if v is not None else "-") for w, v in zip(wks, sp)]),
              "From the Garmin Health API sleep records (SpO2 values during sleep), not the raw SDK. SpO2 depends on the watch setting "
-             "for overnight pulse oximetry, so a low share can mean the setting was off rather than poor wear.", defn=True)
+             "for overnight pulse oximetry, so a low share can mean the setting was off rather than poor wear.", defn=True, grouped=True)
 if cal_weeks:
     xs = [c[0] for c in cal_weeks]
     ymax = max(c[1] for c in cal_weeks) or 1
     hide = lambda v: None if small(v) else v
-    vm = [(monday(d0), lab) for d0, lab in HOLIDAYS]
     view("time", "active", "By calendar week", "Started vs active, by calendar week",
          "Started = first Garmin day by that week. Active = at least one valid day that week. Counts under 5 and the current week left out. Faint lines: holidays and clock changes.",
-         legend([("Started (cumulative)", "s1", None), ("Active (valid day)", "s2", None), ("Active (valid night)", "s3", "nights"),
-                 ("New enrolments", "s5", "enrol"), ("Surveys completed", "s5", "surv")]) +
+         legend([("Started (cumulative)", "s1", None), ("Active (valid day)", "s2", None), ("Active (valid night)", "s3", "nights")]) +
          lines(xs, [("Started (cumulative)", "s1", [hide(c[1]) for c in cal_weeks], None), ("Active (valid day)", "s2", [hide(c[2]) for c in cal_weeks], None),
-                    ("Active (valid night)", "s3", [hide(c[3]) for c in cal_weeks], "nights"),
-                    ("New enrolments", "s5", [hide(c[4]) for c in cal_weeks], "enrol"),
-                    ("Surveys completed", "s5", [hide(c[5]) for c in cal_weeks], "surv")],
-               ymax, "", "week starting", xfmt=lambda d0: d0.strftime("%d %b"), vmarks=vm),
+                    ("Active (valid night)", "s3", [hide(c[3]) for c in cal_weeks], "nights")],
+               ymax, "", "week starting", xfmt=lambda d0: d0.strftime("%d %b"), vmarks=[(monday(d0), lab) for d0, lab in HOLIDAYS]),
          tbl(["Week starting", "Started", "Active (day)", "Active (night)", "New enrolments", "Surveys completed"],
              [(c[0], *[show(v) for v in c[1:]]) for c in cal_weeks]),
          "The gap between started and active is people who stopped wearing the watch or wear it too little for a valid day. "
-         "Overlays show whether enrolment waves or survey reminders line up with changes in activity.", defn=True,
-         overlays=[("nights", "Valid nights", "Dashed: people with at least one valid night that week."),
-                   ("enrol", "New enrolments", "Dashed: people enrolled that week (study records)."),
-                   ("surv", "Surveys completed", "Dashed: participant surveys completed that week (all time points).")])
+         "Weekly enrolments and survey completions are in the table (they are weekly counts, so they do not share this scale).", defn=True,
+         overlays=[("nights", "Valid nights", "Dashed: people with at least one valid night that week.")])
 
 # surveys
 sv = sorted(survey, key=lambda x_: (x_[2], x_[0]))
@@ -583,7 +580,8 @@ strip = "".join('<a class="stat" href="#%s"><b>%s</b> %s%s</a>' % (v_, escape(va
                 for lab, val_, d, v_ in stats)
 cmp = ('<button id="cmp" class="stat" aria-pressed="false" title="Faint copy of each chart from the run of %s">Compare with last run</button>' % last["date"] if prev else
        '<span class="stat muted" title="Needs a previous full run">Compare: from next full run</span>')
-page = P.render("GLUCO-CGM (Spain)", "data read %s%s &middot; aggregates only" % (TODAY, " (rebuilt from cache)" if USE_CACHE and os.path.exists(CACHE) else ""), strip + cmp)
+page = P.render("GLUCO-CGM (Spain)", "data read %s%s &middot; aggregates only" % (TODAY, " (rebuilt from cache)" if USE_CACHE and os.path.exists(CACHE) else ""), strip + cmp,
+                groups=[("all", "all")] + [(k, lab) for k, (lab, _) in GROUPS.items()])
 
 for name in ("dashboard_%s.html" % TODAY, "latest.html"):
     with open(os.path.join(OUT, name), "w") as f:

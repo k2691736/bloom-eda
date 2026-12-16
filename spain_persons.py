@@ -124,13 +124,75 @@ def read_person(p):
 
 # ---------- page ----------
 VD = "Valid day = heart-rate samples in %g+ clock hours. Valid night = staged sleep with %g+ h asleep." % (VALID_DAY_H, VALID_NIGHT_H)
-P = Page([("t%d" % i, t) for i, t in enumerate(types)], VD)
-wk = lambda gd: "wk %d" % (gd // 7)
+P = Page([("cmp", "Compare")] + [("t%d" % i, t) for i, t in enumerate(types)], VD)
+DATA = {label: read_person(picked[label]) for label in types}
+types = [t_ for t_ in types if DATA[t_][0]]
+COL = dict(zip(types, ["s1", "s2", "s3", "s6"]))  # fixed colour per type, same on every chart
+SHADES_W = [(9, 15, "9+0 to 15+6"), (24, 30, "24+0 to 30+6"), (33, 40, "33+0 to 40+6")]
+
+
+def survey_marks(p):
+    """(gestational day, label) for each survey this person completed (from the cache)."""
+    a_d0, a_gd = anchor[p]
+    out = []
+    for lab, dates in sorted(D.get("survey_dates", {}).items()):
+        d0 = dates.get(p)
+        if d0:
+            out.append((int(round(a_gd)) + (d0 - a_d0).days, "survey " + lab.split(" to ")[0]))
+    return out
+
+
+# ---------- compare tab: same measure, one line per participant type ----------
+allw = sorted({gd // 7 for t_ in types for gd in DATA[t_][0]})
+if allw:
+    weeks_all = list(range(allw[0], allw[-1] + 1))
+
+    def weekly(fn):
+        """{type: [weekly value or None]} from fn(days, nights, week) -> list of daily values."""
+        out = {}
+        for t_ in types:
+            days, _, nights = DATA[t_]
+            vals = []
+            for w in weeks_all:
+                v = fn(days, nights, w)
+                vals.append(sum(v) / len(v) if v else None)
+            out[t_] = vals
+        return out
+
+    def cmp_view(vid, label, title, sub, series, ymax, ylab, about, refs=()):
+        P.view("cmp", vid, label, title, sub,
+               legend([(t_, COL[t_], None) for t_ in types]) +
+               lines(weeks_all, [(t_, COL[t_], series[t_], None) for t_ in types], ymax, ylab, "week of pregnancy", SHADES_W, refs=refs),
+               tbl(["Week"] + types, [[w] + ["%.1f" % series[t_][i] if series[t_][i] is not None else "-" for t_ in types] for i, w in enumerate(weeks_all)]),
+               about)
+
+    in_w = lambda d, w: [g for g in d if g // 7 == w]
+    worn = weekly(lambda days, nights, w: [len(days[g]["hours"]) for g in in_w(days, w)])
+    cmp_view("cmp-wear", "Wear time", "Hours worn per day, by week of pregnancy", "Weekly mean of clock hours with heart-rate samples, days with any data.",
+             worn, 24, " h", "Hours worn = clock hours with at least one heart-rate sample in the daily summary. A fall means the watch "
+             "comes off for longer each day; a gap means no data that week.")
+    byhour = {t_: [100 * sum(h in v["hours"] for v in DATA[t_][0].values()) / len(DATA[t_][0]) for h in range(24)] for t_ in types}
+    P.view("cmp", "cmp-wearhour", "Wear by hour", "When the watch is worn, by hour of day", "% of each person's days with the watch on in that clock hour (whole wear span).",
+           legend([(t_, COL[t_], None) for t_ in types]) +
+           lines(list(range(24)), [(t_, COL[t_], byhour[t_], None) for t_ in types], 100, "%", "hour of day", xfmt=lambda h: "%02d" % h),
+           tbl(["Hour"] + types, [["%02d" % h] + ["%.0f" % byhour[t_][h] for t_ in types] for h in range(24)]),
+           "Dips show the hours each type usually takes the watch off (for example to charge, shower, or at night). "
+           "Hours follow Garmin's day, so they may be shifted by the time zone.")
+    steps = weekly(lambda days, nights, w: [days[g]["steps"] for g in in_w(days, w) if days[g]["steps"] is not None])
+    cmp_view("cmp-steps", "Steps", "Steps per day, by week of pregnancy", "Weekly mean of daily steps.",
+             steps, max([v for s in steps.values() for v in s if v] + [1]), "", "Daily step totals from the Garmin daily summaries, averaged per week.")
+    slp = weekly(lambda days, nights, w: [n["tst"] for g, n in nights.items() if g // 7 == w and n["valid"]])
+    cmp_view("cmp-sleep", "Hours asleep", "Hours asleep per night, by week of pregnancy", "Weekly mean on valid nights. Faint line: 7 h.",
+             slp, max([v for s in slp.values() for v in s if v] + [9]), " h", "Valid nights only, so short nights from partial wear do not pull the mean down.", refs=[(7, "7 h")])
+    vn = {t_: [100 * sum(bool(DATA[t_][2].get(g, {}).get("valid")) for g in range(w * 7, w * 7 + 7)) / 7
+               if any(w * 7 <= g < w * 7 + 7 for g in DATA[t_][0]) else None for w in weeks_all] for t_ in types}
+    cmp_view("cmp-nights", "Valid nights", "Valid nights per week of pregnancy", "% of the 7 nights of each week that were valid.",
+             vn, 100, "%", "Night-time compliance for each type.")
+
 for i, label in enumerate(types):
     tab, p = "t%d" % i, picked[label]
-    days, epochs, nights = read_person(p)
-    if not days:
-        continue
+    days, epochs, nights = DATA[label]
+    sm = survey_marks(p)
     g0, g1 = min(days), max(days)
     xs = list(range(g0, g1 + 1))
     xfmt = lambda gd: "wk %d+%d" % (gd // 7, gd % 7)
@@ -145,7 +207,7 @@ for i, label in enumerate(types):
 
     P.view(tab, tab + "-steps", "Steps by day", "Steps per day", head,
            legend([("Steps", "s1", None), ("7-day average", "s2", "avg")]) +
-           lines(xs, [("Steps", "s1", steps, None), ("7-day average", "s2", avg7, "avg")], smax, "", "gestational week", shades, xfmt=xfmt),
+           lines(xs, [("Steps", "s1", steps, None), ("7-day average", "s2", avg7, "avg")], smax, "", "gestational week", shades, xfmt=xfmt, vmarks=sm),
            tbl(["Gestational day", "Steps", "Resting HR", "Hours worn", "Valid day"],
                [(xfmt(g), days[g]["steps"], days[g]["rhr"], len(days[g]["hours"]), "yes" if len(days[g]["hours"]) >= VALID_DAY_H else "no") for g in sorted(days)]),
            "Daily step totals from the Garmin daily summaries. Gaps are days with no summary. Survey windows shaded.",
@@ -171,7 +233,7 @@ for i, label in enumerate(types):
            lines(xs, [("Hours asleep", "s1", [n["tst"] if n else None for n in nx], None),
                       ("Deep", "s2", [n["deep"] if n else None for n in nx], "deep"), ("REM", "s3", [n["rem"] if n else None for n in nx], "rem"),
                       ("Awake", "s5", [n["awake"] if n else None for n in nx], "awake")],
-                 hmax, " h", "gestational week", shades, xfmt=xfmt),
+                 hmax, " h", "gestational week", shades, xfmt=xfmt, vmarks=sm, refs=[(7, "7 h")]),
            tbl(["Gestational day", "Asleep h", "Deep h", "REM h", "Awake h", "Valid night"],
                [(xfmt(g), "%.1f" % n["tst"], "%.1f" % n["deep"], "%.1f" % n["rem"], "%.1f" % n["awake"], "yes" if n["valid"] else "no") for g, n in sorted(nights.items())]),
            "Garmin sleep records with sleep stages. Overlays show the stage hours on the same scale.", defn=True,
@@ -218,7 +280,7 @@ for i, label in enumerate(types):
            "Week-level compliance for this person. Switch to the table for the month-by-month summary.", defn=True)
 
 page = P.render("GLUCO-CGM (Spain): participant types", "data read %s &middot; %d participant types" % (D["read_date"], len(types)),
-                "".join('<a class="stat" href="#t%d-steps"><b>%s</b></a>' % (i, t) for i, t in enumerate(types)),
+                '<a class="stat" href="#cmp-wear"><b>Compare</b></a>' + "".join('<a class="stat" href="#t%d-steps"><b>%s</b></a>' % (i, t) for i, t in enumerate(types)),
                 banner="PARTICIPANT-LEVEL: keep in the TRE. No IDs or calendar dates shown. Share outside only with Ben's written OK.")
 with open(os.path.join(OUT, "persons.html"), "w") as f:
     f.write(page)

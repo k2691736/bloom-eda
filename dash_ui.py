@@ -48,10 +48,11 @@ def hbars(rows, total, unit="of open folders", lab=200, prev=None):
     return "".join(out)
 
 
-def lines(xs, series, ymax, ylab, xlab, shades=(), xfmt=str, marks=(), ghosts=(), vmarks=()):
-    """ghosts: (css class, [y or None]) from the last run, shown only with "Compare with last run". vmarks: (x, label) faint lines."""
+def lines(xs, series, ymax, ylab, xlab, shades=(), xfmt=str, marks=(), ghosts=(), vmarks=(), refs=()):
     """series: (name, css class, [y or None], overlay key or None). One y axis; None = gap (small count hidden).
-    marks: (x, y, label, overlay key) drawn as diamonds. Overlay layers start hidden and are switched by buttons."""
+    marks: (x, y, label, overlay key) drawn as diamonds. Overlay layers start hidden and are switched by buttons.
+    ghosts: (css class, [y or None]) from the last run, shown only with "Compare with last run".
+    vmarks: (x, label) faint vertical event lines. refs: (y, label) faint horizontal target lines."""
     W, H, L, R, T, B = 760, 330, 48, 16, 14, 42
     sx = lambda i: L + (W - L - R) * (i / max(1, len(xs) - 1))
     sy = lambda v: T + (H - T - B) * (1 - v / ymax) if ymax else H - B
@@ -70,6 +71,9 @@ def lines(xs, series, ymax, ylab, xlab, shades=(), xfmt=str, marks=(), ghosts=()
         if i % step == 0:
             out.append('<text x="%.1f" y="%d" class="axis" text-anchor="middle">%s</text>' % (sx(i), H - B + 16, escape(xfmt(x))))
     out.append('<text x="%d" y="%d" class="axis" text-anchor="middle">%s</text>' % ((W + L) // 2, H - 4, escape(xlab)))
+    for y, lab in refs:
+        out.append('<g><title>%s</title><line x1="%d" x2="%d" y1="%.1f" y2="%.1f" class="vmark"/><text x="%d" y="%.1f" class="axis vlab" text-anchor="end">%s</text></g>' % (
+            escape(lab), L, W - R, sy(y), sy(y), W - R - 2, sy(y) - 4, escape(lab)))
     for x, lab in vmarks:
         if x in xs:
             out.append('<g><title>%s</title><line x1="%.1f" x2="%.1f" y1="%d" y2="%d" class="vmark"/><text x="%.1f" y="%d" class="axis vlab">%s</text></g>' % (
@@ -146,13 +150,15 @@ class Page:
     def __init__(self, tabs, defn_text=""):
         self.tabs, self.views, self.defn_text = tabs, [], defn_text
 
-    def view(self, tab, vid, label, title, sub, chart, table=None, about="", defn=False, overlays=(), controls=()):
+    def view(self, tab, vid, label, title, sub, chart, table=None, about="", defn=False, overlays=(), controls=(), grouped=False):
         """chart: html, or {variant key: html} chosen by controls [(name, label, [(value, label)])]; key = values joined by "|".
-        overlays: (key, button label, one-line note shown while on). One overlay at a time."""
+        overlays: (key, button label, one-line note shown while on). One overlay at a time.
+        grouped: chart = {group value: html} ("all" = no grouping), switched by the page-wide Group by menu."""
         self.views.append(dict(id=vid, tab=tab, label=label, title=title, sub=sub, chart=chart, table=table, about=about, defn=defn,
-                               overlays=list(overlays), controls=list(controls)))
+                               overlays=list(overlays), controls=list(controls), grouped=grouped))
 
-    def render(self, title, meta, strip, banner=""):
+    def render(self, title, meta, strip, banner="", groups=()):
+        """groups: [(value, label)] for the page-wide Group by menu (first = "all")."""
         V = self.views
         first_view = {}
         for v in V:
@@ -167,25 +173,28 @@ class Page:
             if v["about"]:
                 dig += '<button class="ab" aria-pressed="false">About this chart</button>'
             if isinstance(v["chart"], dict):
-                default = "|".join(opts[0][0] for _, _, opts in v["controls"])
+                default = "all" if v["grouped"] else "|".join(opts[0][0] for _, _, opts in v["controls"])
                 chart = "".join('<div class="variant" data-key="%s"%s>%s</div>' % (escape(k), "" if k == default else " hidden", h_) for k, h_ in v["chart"].items())
             else:
                 chart = v["chart"]
             views_html.append(
-                '<article class="view" id="v-%s" data-tab="%s" hidden><div class="vhead"><h2>%s</h2><p class="sub">%s</p>%s<div class="dig">%s</div><p class="ovnote"></p></div>'
+                '<article class="view" id="v-%s" data-tab="%s"%s hidden><div class="vhead"><h2>%s</h2><p class="sub">%s</p>%s<div class="dig">%s</div><p class="ovnote"></p></div>'
                 '<div class="stage"><div class="chart">%s</div><div class="tablev">%s</div><aside class="about"><b>About this chart</b><p>%s</p></aside></div></article>' % (
-                    v["id"], v["tab"], escape(v["title"]), escape(v["sub"]), '<p class="defn">%s</p>' % escape(self.defn_text) if v["defn"] else "", dig,
+                    v["id"], v["tab"], ' data-grouped="1"' if v["grouped"] else "", escape(v["title"]), escape(v["sub"]), '<p class="defn">%s</p>' % escape(self.defn_text) if v["defn"] else "", dig,
                     chart, v["table"] or "", escape(v["about"])))
         subtabs = "".join('<a class="subtab" data-tab="%s" href="#%s">%s</a>' % (v["tab"], v["id"], escape(v["label"])) for v in V)
         nav = "".join('<a class="tab" data-tab="%s" href="#%s">%s</a>' % (k, first_view.get(k, ""), escape(n)) for k, n in self.tabs if k in first_view)
+        if groups:
+            strip = '<label class="stat gsel">Group by <select id="grp">%s</select></label>' % "".join(
+                '<option value="%s">%s</option>' % (escape(g), escape(l)) for g, l in groups) + strip
         return TEMPLATE % (escape(title), escape(title), meta, strip, '<div class="banner">%s</div>' % escape(banner) if banner else "",
                            nav, subtabs, "".join(views_html), json.dumps([{"id": v["id"], "tab": v["tab"], "label": v["label"]} for v in V]))
 
 
 TEMPLATE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>%s</title><style>
-:root{--surface:#fcfcfb;--panel:#ffffff;--ink:#0b0b0b;--ink2:#52514e;--muted:#8a8984;--grid:#e6e5e1;--s1:#2a78d6;--s2:#eb6834;--s3:#1baf7a;--s5:#6b6a66;--s4:#c9c8c3;--shade:#f1f0ec}
-@media (prefers-color-scheme:dark){:root{--surface:#1a1a19;--panel:#222220;--ink:#fff;--ink2:#c3c2b7;--muted:#9b9a93;--grid:#33332f;--s1:#3987e5;--s2:#d95926;--s3:#199e70;--s5:#b5b4ad;--s4:#55544f;--shade:#2b2b28}}
+:root{--surface:#fcfcfb;--panel:#ffffff;--ink:#0b0b0b;--ink2:#52514e;--muted:#8a8984;--grid:#e6e5e1;--s1:#2a78d6;--s2:#eb6834;--s3:#1baf7a;--s5:#6b6a66;--s6:#eda100;--s4:#c9c8c3;--shade:#f1f0ec}
+@media (prefers-color-scheme:dark){:root{--surface:#1a1a19;--panel:#222220;--ink:#fff;--ink2:#c3c2b7;--muted:#9b9a93;--grid:#33332f;--s1:#3987e5;--s2:#d95926;--s3:#199e70;--s5:#b5b4ad;--s6:#c98500;--s4:#55544f;--shade:#2b2b28}}
 *{box-sizing:border-box}html,body{height:100%%;margin:0}
 body{background:var(--surface);color:var(--ink);font:14px/1.4 Arial,"Liberation Sans",Helvetica,sans-serif;display:grid;grid-template-rows:auto minmax(0,1fr);overflow:hidden}
 header{display:flex;align-items:baseline;gap:18px;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--grid)}
@@ -211,20 +220,20 @@ nav{display:flex;flex-direction:column;gap:2px;padding:12px 8px;border-right:1px
 .pager{display:flex;justify-content:space-between;align-items:center;padding:8px 0 10px;color:var(--muted);font-size:12px}.pager a{color:var(--s1);text-decoration:none;font-size:14px}
 .next{display:flex;align-items:center;justify-content:center;border-left:1px solid var(--grid);color:var(--s1);text-decoration:none;font-size:56px}.next:hover{background:var(--shade)}
 .grid{stroke:var(--grid)}.axis{fill:var(--muted);font-size:11px}.lab{fill:var(--ink2);font-size:12px}.val{fill:var(--ink);font-size:12px}
-.s1{fill:var(--s1)}.s2{fill:var(--s2)}.s3{fill:var(--s3)}.s5{fill:var(--s5)}.s4{fill:var(--s4)}.shade{fill:var(--shade)}.hit{fill:transparent}.mark{fill:var(--s5)}
-.line{fill:none;stroke-width:2}.line.dash{stroke-dasharray:5 4}.line.s1{stroke:var(--s1)}.line.s2{stroke:var(--s2)}.line.s3{stroke:var(--s3)}
-.dot.s1{fill:var(--s1)}.dot.s2{fill:var(--s2)}.dot.s3{fill:var(--s3)}
+.s1{fill:var(--s1)}.s2{fill:var(--s2)}.s3{fill:var(--s3)}.s5{fill:var(--s5)}.s6{fill:var(--s6)}.s4{fill:var(--s4)}.shade{fill:var(--shade)}.hit{fill:transparent}.mark{fill:var(--s5)}
+.line{fill:none;stroke-width:2}.line.dash{stroke-dasharray:5 4}.line.s1{stroke:var(--s1)}.line.s2{stroke:var(--s2)}.line.s3{stroke:var(--s3)}.line.s5{stroke:var(--s5)}.line.s6{stroke:var(--s6)}
+.dot.s1{fill:var(--s1)}.dot.s2{fill:var(--s2)}.dot.s3{fill:var(--s3)}.dot.s5{fill:var(--s5)}.dot.s6{fill:var(--s6)}
 .ov{display:none}.ov.on{display:inline}g.ov.on{display:inline}
 .ghost,.ghostl{display:none}body.compare .ghost{display:inline}body.compare .ghostl{display:inline}.ghostr{fill:none;stroke:var(--muted);stroke-dasharray:3 3}
 .ghostl{stroke-width:1.5;stroke-dasharray:2 4;opacity:.55}.vmark{stroke:var(--muted);stroke-dasharray:2 3;opacity:.6}.vlab{font-size:10px}
 .ovnote{margin:6px 0 0;font-size:12px;color:var(--ink2);min-height:0}.ovnote:empty{display:none}
 .ctl{font-size:12px;color:var(--ink2)}.ctl select{font:inherit;font-size:12px;padding:3px 6px;border-radius:6px;border:1px solid var(--grid);background:var(--panel);color:var(--ink)}
 .variant[hidden]{display:none}.variant{display:flex;flex-direction:column;flex:1;min-height:0}.variant svg{flex:1;min-height:0;width:100%%;height:100%%}
-button.stat{font:inherit;background:none;cursor:pointer}button.stat[aria-pressed="true"]{border-color:var(--ink2);color:var(--ink);background:var(--shade)}.muted{color:var(--muted)}
+button.stat{font:inherit;background:none;cursor:pointer}button.stat[aria-pressed="true"]{border-color:var(--ink2);color:var(--ink);background:var(--shade)}.muted{color:var(--muted)}.gsel select{font:inherit;font-size:12px;border:0;background:none;color:var(--ink)}
 .banner{flex-basis:100%%;margin:2px 0 -4px;padding:5px 10px;border-radius:6px;background:#fdecea;color:#8a1c12;font-weight:bold;font-size:13px}
 .heat{shape-rendering:crispEdges}
 .legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--ink2);margin:0 0 4px}.key i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:middle}
-.key i.s1{background:var(--s1)}.key i.s2{background:var(--s2)}.key i.s3{background:var(--s3)}.key i.s5{background:var(--s5)}.key i.s4{background:var(--s4)}
+.key i.s1{background:var(--s1)}.key i.s2{background:var(--s2)}.key i.s3{background:var(--s3)}.key i.s5{background:var(--s5)}.key i.s6{background:var(--s6)}.key i.s4{background:var(--s4)}
 table{border-collapse:collapse}td,th{padding:4px 14px 4px 0;text-align:left;border-bottom:1px solid var(--grid)}ul{margin:0;padding-left:18px}li{margin:4px 0}
 @media (max-width:820px){body{overflow:auto;display:block}.frame{grid-template-columns:1fr}nav{flex-direction:row;flex-wrap:wrap;border-right:0}.next{display:none}.stage{min-height:60vh}}
 </style></head><body>
@@ -257,6 +266,10 @@ document.querySelectorAll('.view').forEach(view=>{
  const ab=view.querySelector('.ab');if(ab)ab.onclick=()=>{const on=!view.classList.contains('show-about');view.classList.toggle('show-about',on);ab.setAttribute('aria-pressed',on);};});
 document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return;const i=V.indexOf(cur());
  if(e.key==='ArrowRight')location.hash=V[(i+1)%%V.length].id;if(e.key==='ArrowLeft')location.hash=V[(i-1+V.length)%%V.length].id;});
+const grp=document.getElementById('grp');if(grp)grp.onchange=()=>{
+ document.querySelectorAll('.view[data-grouped]').forEach(view=>{const ks=[...view.querySelectorAll('.variant')].map(d=>d.dataset.key);
+  const k=ks.includes(grp.value)?grp.value:'all';view.querySelectorAll('.variant').forEach(d=>d.hidden=d.dataset.key!==k);
+  view.querySelectorAll('.ovb').forEach(b=>{b.hidden=k!=='all';if(k!=='all'&&b.getAttribute('aria-pressed')==='true')b.click();});});};
 const cmp=document.getElementById('cmp');if(cmp)cmp.onclick=()=>{const on=!document.body.classList.contains('compare');
  document.body.classList.toggle('compare',on);cmp.setAttribute('aria-pressed',on);};
 window.addEventListener('hashchange',show);show();
