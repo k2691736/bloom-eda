@@ -198,8 +198,9 @@ def heatmap(rows, cols, cell, title_fmt="%s, %s: %s", fmt=lambda v: "%.0f" % v, 
 class Page:
     """Collects views (one chart each) and renders the no-scroll page."""
 
-    def __init__(self, tabs, defn_text=""):
-        self.tabs, self.views, self.defn_text = tabs, [], defn_text
+    def __init__(self, tabs, defn_text="", tables=True):
+        """tables=False drops the Table button from every chart on the page."""
+        self.tabs, self.views, self.defn_text, self.tables = tabs, [], defn_text, tables
 
     def view(self, tab, vid, label, title, sub, chart, table=None, about="", defn=False, overlays=(), controls=(), grouped=False):
         """chart: html, or {variant key: html} chosen by controls [(name, label, [(value, label)])]; key = values joined by "|".
@@ -222,8 +223,10 @@ class Page:
             more = ['<label class="ctl">%s <select data-ctl="%s" data-label="%s">%s</select></label>' % (escape(lab), n_, escape(lab), "".join(
                 '<option value="%s">%s</option>' % (escape(val_), escape(ol)) for val_, ol in opts)) for n_, lab, opts in v["controls"]]
             more += ovb[1:] + (['<button class="ab" aria-pressed="false">About this chart</button>'] if v["about"] else [])
-            dig = "".join(ovb[:1]) + ('<button class="tb" aria-pressed="false">Table</button>' if v["table"] else "")
-            if more:
+            dig = "".join(ovb[:1]) + ('<button class="tb" aria-pressed="false">Table</button>' if v["table"] and self.tables else "")
+            if len(more) == 1:  # a menu is only worth it for two or more extras
+                dig += more[0].replace("About this chart", "About")
+            elif more:
                 dig += '<details class="more"><summary>More</summary><div class="pop">%s</div></details>' % "".join(more)
             if isinstance(v["chart"], dict):
                 default = "all" if v["grouped"] else "|".join(opts[0][0] for _, _, opts in v["controls"])

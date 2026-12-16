@@ -296,7 +296,7 @@ sdk_cov = collections.Counter(s for r in opened.values() for s in r["signals"])
 
 # by week of pregnancy: valid days (nights) as % of possible days, among people who had started wearing and reached that week
 def ga_stats(pset):
-    ga = collections.defaultdict(lambda: {"people": set(), "poss": 0, "vday": 0, "vnight": 0, "n7": 0, "spo2": 0, "anyp": set()})
+    ga = collections.defaultdict(lambda: {"people": set(), "poss": 0, "vday": 0, "vnight": 0, "n7": 0, "spo2": 0, "anyp": set(), "tst": 0.0, "np": set()})
     for p, a in anchor.items():
         r = opened.get(p)
         if p not in pset or not r or not r["days"]:
@@ -313,6 +313,9 @@ def ga_stats(pset):
                 g["vnight"] += vn
                 g["n7"] += vn and r["night_h"].get(dd, 0) >= 7
                 g["spo2"] += vn and bool(r["night_spo2"].get(dd))
+                if vn:
+                    g["tst"] += r["night_h"][dd]
+                    g["np"].add(p)
                 if dd in r["days"] or dd in r["nights"]:
                     g["anyp"].add(p)
             dd += timedelta(days=1)
@@ -406,8 +409,8 @@ def delta(key, now):
     return "%+d" % d if d else ""
 
 
-TABS = [("overview", "Overview"), ("coverage", "Coverage"), ("time", "Over time"), ("surveys", "Surveys"), ("about", "Changes and definitions")]
-P = Page(TABS, VD)
+TABS = [("overview", "Overview"), ("coverage", "Coverage"), ("time", "Over time"), ("sleep", "Sleep"), ("surveys", "Surveys"), ("about", "Changes and definitions")]
+P = Page(TABS, VD, tables=False)  # Rohan does not use the Table button on the dashboard
 view = P.view
 
 
@@ -417,19 +420,6 @@ HOLIDAYS = [(date(2026, 3, 29), "clocks forward"), (date(2026, 4, 5), "Easter"),
 
 
 # overview
-def ready_chart(f):
-    return hero(show(f[-1][1]), "of %s enrolled are ready for analysis" % show(f[0][1])) + stepchart(f)
-
-
-view("overview", "ready", "Ready for analysis", "Ready for analysis",
-     "People at each step towards a first-trimester sleep analysis. Ready = survey plus %d+ valid nights within %d days of its date." % (READY_NIGHTS, READY_DAYS),
-     {"%s|%d" % k: ready_chart(f) for k, f in FUNNELS.items()} if FUNNELS else ready_chart(funnel),
-     tbl(["Step", "Participants"], [(s, show(k)) for s, k in funnel]),
-     "Each row is a step towards analysis; the right-hand note says how many were lost since the step before. "
-     "'First survey (linked)' counts survey rows that match an open Garmin folder: people in locked folders drop out there, "
-     "not because they skipped the survey. Under More you can switch to the second survey or a different night rule.", defn=True,
-     controls=[("win", "Survey", [("first", "first (9-15 wk)"), ("second", "second (24-30 wk)")]),
-               ("rule", "Night rule", [(str(int(VALID_NIGHT_H)), "%d+ h (current)" % VALID_NIGHT_H)] + [(str(r_), "%d+ h" % r_) for r_ in (3, 4, 5) if r_ != int(VALID_NIGHT_H)])])
 order = ["0-2 days", "3-7 days", "8-14 days", "over 14 days"]
 n_since = sum(since.values())
 view("overview", "since", "Still sending data", "Days since last Garmin data",
@@ -496,28 +486,51 @@ if wks:
                       100, "%", "week of pregnancy", win_shades)
         return out
 
-    g_prev = [("s1", [prev["ga"].get(str(w), [None, None])[0] for w in wks]), ("s2", [prev["ga"].get(str(w), [None, None])[1] for w in wks])] if prev and prev.get("ga") else ()
-    chart = by_group("vnight", "poss", "Valid nights")
-    chart["all"] = legend([("Valid days", "s1", None), ("Valid nights", "s2", None), ("Still sending any data", "s3", "send")]) + \
-        lines(wks, [("Valid days", "s1", [wv(ga, "vday", w) for w in wks], None), ("Valid nights", "s2", [wv(ga, "vnight", w) for w in wks], None),
+    g_prev = [("s1", [prev["ga"].get(str(w), [None, None])[0] for w in wks])] if prev and prev.get("ga") else ()
+    chart = by_group("vday", "poss", "Valid days")
+    chart["all"] = legend([("Valid days", "s1", None), ("Still sending any data", "s3", "send")]) + \
+        lines(wks, [("Valid days", "s1", [wv(ga, "vday", w) for w in wks], None),
                     ("Still sending any data", "s3", [wv(ga, "anyp", w, "people") for w in wks], "send")],
               100, "%", "week of pregnancy", win_shades, ghosts=g_prev)
-    view("time", "ga", "By pregnancy week", "Valid days and nights by week of pregnancy",
+    view("time", "ga", "By pregnancy week", "Valid days by week of pregnancy",
          "% of possible days that were valid, among participants who had started wearing the watch and reached that week. "
-         "Weeks with fewer than 5 people left out. Survey windows shaded. With Group by: valid nights per group.",
-         chart, tbl(["Week", "People", "Valid days %", "Valid nights %", "Sending any data %"],
-                    [(w, show(len(ga[w]["people"])) if w in ga else "0",
-                      *["%.0f" % v if v is not None else "-" for v in (wv(ga, "vday", w), wv(ga, "vnight", w), wv(ga, "anyp", w, "people"))]) for w in wks]),
+         "Weeks with fewer than 5 people left out. Survey windows shaded. Nights are in the Sleep tab.",
+         chart, None,
          "Gestational age from %s. Survey completion is in the Surveys tab (it has a different denominator)." % (anchor_note or "-"),
          defn=True, grouped=True,
-         overlays=[("send", "Drop-out", "Dashed: % of people who reached the week with any Garmin data. The gap above the valid lines is wear too short to count; a fall in the dashed line is drop-out.")])
+         overlays=[("send", "Drop-out", "Dashed: % of people who reached the week with any Garmin data. The gap above the valid line is wear too short to count; a fall in the dashed line is drop-out.")])
+
+    # sleep tab (v0): valid nights, hours asleep, usable SpO2, all by week of pregnancy
+    n_prev = [("s1", [prev["ga"].get(str(w), [None, None])[1] for w in wks])] if prev and prev.get("ga") else ()
+    chart = by_group("vnight", "poss", "Valid nights")
+    chart["all"] = legend([("Valid nights", "s1", None)]) + lines(wks, [("Valid nights", "s1", [wv(ga, "vnight", w) for w in wks], None)],
+                                                                  100, "%", "week of pregnancy", win_shades, ghosts=n_prev)
+    view("sleep", "nights", "Valid nights", "Valid nights by week of pregnancy",
+         "% of possible nights with a valid sleep record, among participants who had started and reached that week. Weeks with fewer than 5 people left out.",
+         chart, None, "A night counts when Garmin recorded staged sleep of at least the valid-night length. Missing nights are "
+         "mostly the watch not worn in bed, or worn too loosely for staging.", defn=True, grouped=True)
+
+    def hrs(st, w):
+        s = st.get(w)
+        return s["tst"] / s["vnight"] if s and len(s["np"]) >= MIN_N and s["vnight"] else None
+
+    cls = ["s1", "s2", "s3"]
+    chart = {g: legend([("Hours asleep, " + lab, cls[i], None) for i, (lab, _) in enumerate(stats)]) +
+             lines(wks, [("Hours asleep, " + lab, cls[i], [hrs(st, w) for w in wks], None) for i, (lab, st) in enumerate(stats)],
+                   10, " h", "week of pregnancy", win_shades, refs=[(7, "7 h")]) for g, stats in GSTATS.items()}
+    chart["all"] = legend([("Hours asleep", "s1", None)]) + lines(wks, [("Hours asleep", "s1", [hrs(ga, w) for w in wks], None)],
+                                                                  10, " h", "week of pregnancy", win_shades, refs=[(7, "7 h")])
+    view("sleep", "asleep", "Hours asleep", "Hours asleep by week of pregnancy",
+         "Mean hours asleep on valid nights. Weeks with fewer than 5 people with a valid night left out. Faint line: 7 h.",
+         chart, None, "Garmin's sleep time (deep + light + REM) on valid nights only, so short partial-wear nights do not pull the "
+         "mean down. Garmin tends to overestimate sleep compared with polysomnography; read trends rather than levels.", defn=True, grouped=True)
     sp = [wv(ga, "spo2", w, "vnight") for w in wks]
     if any(v is not None for v in sp):
         chart = by_group("spo2", "vnight", "Usable SpO2")
         chart["all"] = legend([("Usable SpO2, % of valid nights", "s1", None)]) + lines(wks, [("Usable SpO2", "s1", sp, None)], 100, "%", "week of pregnancy", win_shades)
-        view("time", "spo2", "SpO2 nights", "Valid nights with usable overnight SpO2, by week of pregnancy",
+        view("sleep", "spo2", "SpO2 nights", "Valid nights with usable overnight SpO2, by week of pregnancy",
              "%% of valid nights with enough SpO2 readings (%d+ readings covering %d+ h of the night). Weeks with fewer than 5 people left out." % (sc.MIN_SPO2_READINGS, sc.MIN_SPO2_H),
-             chart, tbl(["Week", "Usable SpO2 % of valid nights"], [(w, "%.0f" % v if v is not None else "-") for w, v in zip(wks, sp)]),
+             chart, None,
              "From the Garmin Health API sleep records (SpO2 values during sleep), not the raw SDK. SpO2 depends on the watch setting "
              "for overnight pulse oximetry, so a low share can mean the setting was off rather than poor wear.", defn=True, grouped=True)
 if cal_weeks:
@@ -555,7 +568,7 @@ view("surveys", "surveys", "Responses", "Survey responses by time point",
 # changes and definitions
 chg = []
 if last:
-    for k, lab in (("folders", "Garmin participant folders"), ("open", "Open folders"), ("any_data", "With any Garmin data"), ("ready", "Ready for analysis"), ("locked_top", "Locked top-level folders")):
+    for k, lab in (("folders", "Garmin participant folders"), ("open", "Open folders"), ("any_data", "With any Garmin data"), ("locked_top", "Locked top-level folders")):
         if k in last and last[k] != totals[k]:
             chg.append((lab, show(last[k]), show(totals[k])))
     for k, n in totals["surveys"].items():
@@ -577,8 +590,8 @@ view("about", "defs", "Definitions", "Definitions used", "Change with environmen
      None, "These are first choices, open to change.")
 
 # ---------- page ----------
-stats = [("enrolled", show(len(study_rows)), "", "ready"), ("open", "%s/%s" % (show(n_open), show(len(folders))), delta("open", n_open), "access"),
-         ("with data", show(len(any_data)), delta("any_data", len(any_data)), "api"), ("ready", show(ready), delta("ready", ready), "ready"),
+stats = [("enrolled", show(len(study_rows)), "", "since"), ("open", "%s/%s" % (show(n_open), show(len(folders))), delta("open", n_open), "access"),
+         ("with data", show(len(any_data)), delta("any_data", len(any_data)), "api"),
          ("last day", latest.strftime("%d %b") if latest else "-", "", "since")]
 strip = "".join('<a class="stat" href="#%s"><b>%s</b> %s%s</a>' % (v_, escape(val_), escape(lab), ' <span class="d">%s</span>' % escape(d) if d else "")
                 for lab, val_, d, v_ in stats)
@@ -596,5 +609,5 @@ if not USE_CACHE:  # only a full read moves the baseline; a dated copy builds th
     os.makedirs(os.path.join(OUT, "history"), exist_ok=True)
     with open(os.path.join(OUT, "history", "%s.json" % datetime.now().strftime("%Y-%m-%d_%H%M")), "w") as f:
         json.dump(totals, f, indent=1)
-print("open %s of %s folders | any data %s | ready %s | latest day %s" % (show(n_open), show(len(folders)), show(len(any_data)), show(ready), latest))
+print("open %s of %s folders | any data %s | latest day %s" % (show(n_open), show(len(folders)), show(len(any_data)), latest))
 print("saved %s (%.0f s)" % (os.path.join(OUT, "latest.html"), time.time() - t_start))
