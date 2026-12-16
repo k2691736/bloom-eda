@@ -580,7 +580,7 @@ strip = "".join('<a class="stat" href="#%s"><b>%s</b> %s%s</a>' % (v_, escape(va
                 for lab, val_, d, v_ in stats)
 cmp = ('<button id="cmp" class="stat" aria-pressed="false" title="Faint copy of each chart from the run of %s">Compare with last run</button>' % last["date"] if prev else
        '<span class="stat muted" title="Needs a previous full run">Compare: from next full run</span>')
-page = P.render("GLUCO-CGM (Spain)", "data read %s%s &middot; aggregates only" % (TODAY, " (rebuilt from cache)" if USE_CACHE and os.path.exists(CACHE) else ""), strip + cmp,
+page = P.render("GLUCO-CGM (Spain)", "data read %s%s &middot; aggregates only" % (TODAY, " (rebuilt from cache)" if USE_CACHE and os.path.exists(CACHE) else ""), strip, options=cmp,
                 groups=[("all", "all")] + [(k, lab) for k, (lab, _) in GROUPS.items()])
 
 for name in ("dashboard_%s.html" % TODAY, "latest.html"):

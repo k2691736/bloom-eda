@@ -157,36 +157,39 @@ class Page:
         self.views.append(dict(id=vid, tab=tab, label=label, title=title, sub=sub, chart=chart, table=table, about=about, defn=defn,
                                overlays=list(overlays), controls=list(controls), grouped=grouped))
 
-    def render(self, title, meta, strip, banner="", groups=()):
-        """groups: [(value, label)] for the page-wide Group by menu (first = "all")."""
+    def render(self, title, meta, strip, banner="", groups=(), options=""):
+        """groups: [(value, label)] for the page-wide Group by menu (first = "all"); options: extra page-wide buttons.
+        Both sit in a quiet "Options" menu at the end of the top strip. Each chart shows at most its main overlay and
+        Table; menus, other overlays and About sit under "More". A status line says what is switched on."""
         V = self.views
         first_view = {}
         for v in V:
             first_view.setdefault(v["tab"], v["id"])
         views_html = []
         for v in V:
-            dig = "".join('<label class="ctl">%s <select data-ctl="%s">%s</select></label>' % (escape(lab), n_, "".join(
-                '<option value="%s">%s</option>' % (escape(val_), escape(ol)) for val_, ol in opts)) for n_, lab, opts in v["controls"])
-            dig += "".join('<button class="ovb" data-ov="%s" data-note="%s" aria-pressed="false">%s</button>' % (k, escape(note), escape(lab)) for k, lab, note in v["overlays"])
-            if v["table"]:
-                dig += '<button class="tb" aria-pressed="false">Table</button>'
-            if v["about"]:
-                dig += '<button class="ab" aria-pressed="false">About this chart</button>'
+            ovb = ['<button class="ovb" data-ov="%s" data-note="%s" aria-pressed="false">%s</button>' % (k, escape(note), escape(lab)) for k, lab, note in v["overlays"]]
+            more = ['<label class="ctl">%s <select data-ctl="%s" data-label="%s">%s</select></label>' % (escape(lab), n_, escape(lab), "".join(
+                '<option value="%s">%s</option>' % (escape(val_), escape(ol)) for val_, ol in opts)) for n_, lab, opts in v["controls"]]
+            more += ovb[1:] + (['<button class="ab" aria-pressed="false">About this chart</button>'] if v["about"] else [])
+            dig = "".join(ovb[:1]) + ('<button class="tb" aria-pressed="false">Table</button>' if v["table"] else "")
+            if more:
+                dig += '<details class="more"><summary>More</summary><div class="pop">%s</div></details>' % "".join(more)
             if isinstance(v["chart"], dict):
                 default = "all" if v["grouped"] else "|".join(opts[0][0] for _, _, opts in v["controls"])
                 chart = "".join('<div class="variant" data-key="%s"%s>%s</div>' % (escape(k), "" if k == default else " hidden", h_) for k, h_ in v["chart"].items())
             else:
                 chart = v["chart"]
             views_html.append(
-                '<article class="view" id="v-%s" data-tab="%s"%s hidden><div class="vhead"><h2>%s</h2><p class="sub">%s</p>%s<div class="dig">%s</div><p class="ovnote"></p></div>'
+                '<article class="view" id="v-%s" data-tab="%s"%s hidden><div class="vhead"><h2>%s</h2><p class="sub">%s</p>%s<div class="dig">%s</div><p class="ovnote"><span class="state"></span><span class="note"></span></p></div>'
                 '<div class="stage"><div class="chart">%s</div><div class="tablev">%s</div><aside class="about"><b>About this chart</b><p>%s</p></aside></div></article>' % (
                     v["id"], v["tab"], ' data-grouped="1"' if v["grouped"] else "", escape(v["title"]), escape(v["sub"]), '<p class="defn">%s</p>' % escape(self.defn_text) if v["defn"] else "", dig,
                     chart, v["table"] or "", escape(v["about"])))
         subtabs = "".join('<a class="subtab" data-tab="%s" href="#%s">%s</a>' % (v["tab"], v["id"], escape(v["label"])) for v in V)
         nav = "".join('<a class="tab" data-tab="%s" href="#%s">%s</a>' % (k, first_view.get(k, ""), escape(n)) for k, n in self.tabs if k in first_view)
-        if groups:
-            strip = '<label class="stat gsel">Group by <select id="grp">%s</select></label>' % "".join(
-                '<option value="%s">%s</option>' % (escape(g), escape(l)) for g, l in groups) + strip
+        opts_html = ('<label class="ctl">Group by <select id="grp">%s</select></label>' % "".join(
+            '<option value="%s">%s</option>' % (escape(g), escape(l)) for g, l in groups) if groups else "") + options
+        if opts_html:
+            strip += '<details class="more opts"><summary class="stat">Options</summary><div class="pop">%s</div></details>' % opts_html
         return TEMPLATE % (escape(title), escape(title), meta, strip, '<div class="banner">%s</div>' % escape(banner) if banner else "",
                            nav, subtabs, "".join(views_html), json.dumps([{"id": v["id"], "tab": v["tab"], "label": v["label"]} for v in V]))
 
@@ -226,7 +229,11 @@ nav{display:flex;flex-direction:column;gap:2px;padding:12px 8px;border-right:1px
 .ov{display:none}.ov.on{display:inline}g.ov.on{display:inline}
 .ghost,.ghostl{display:none}body.compare .ghost{display:inline}body.compare .ghostl{display:inline}.ghostr{fill:none;stroke:var(--muted);stroke-dasharray:3 3}
 .ghostl{stroke-width:1.5;stroke-dasharray:2 4;opacity:.55}.vmark{stroke:var(--muted);stroke-dasharray:2 3;opacity:.6}.vlab{font-size:10px}
-.ovnote{margin:6px 0 0;font-size:12px;color:var(--ink2);min-height:0}.ovnote:empty{display:none}
+.ovnote{margin:6px 0 0;font-size:12px;color:var(--ink2);min-height:1em}.state{color:var(--ink);font-weight:bold}
+details.more{position:relative;display:inline-block}details.more>summary{list-style:none;cursor:pointer;font-size:12px;padding:4px 10px;border-radius:6px;border:1px dashed var(--grid);color:var(--muted)}
+details.more>summary::-webkit-details-marker{display:none}details.more>summary::after{content:" ▾"}details.more[open]>summary{color:var(--ink);border-style:solid}
+.pop{position:absolute;z-index:5;top:calc(100%% + 4px);left:0;min-width:210px;display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:8px;background:var(--panel);border:1px solid var(--grid);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.12)}
+.opts .pop{left:auto;right:0}.opts>summary.stat{font-size:13px;border-style:solid}
 .ctl{font-size:12px;color:var(--ink2)}.ctl select{font:inherit;font-size:12px;padding:3px 6px;border-radius:6px;border:1px solid var(--grid);background:var(--panel);color:var(--ink)}
 .variant[hidden]{display:none}.variant{display:flex;flex-direction:column;flex:1;min-height:0}.variant svg{flex:1;min-height:0;width:100%%;height:100%%}
 button.stat{font:inherit;background:none;cursor:pointer}button.stat[aria-pressed="true"]{border-color:var(--ink2);color:var(--ink);background:var(--shade)}.muted{color:var(--muted)}.gsel select{font:inherit;font-size:12px;border:0;background:none;color:var(--ink)}
@@ -254,22 +261,27 @@ function show(){const v=cur(),i=V.indexOf(v);
  document.getElementById('nxt').href='#'+n.id;document.getElementById('nxt').textContent=n.label+' \\u2192';
  document.getElementById('bignext').href='#'+n.id;document.getElementById('pos').textContent=(i+1)+' of '+V.length;}
 document.querySelectorAll('.view').forEach(view=>{
- const note=view.querySelector('.ovnote');
+ const note=view.querySelector('.ovnote .note');
  view.querySelectorAll('.ovb').forEach(b=>b.onclick=()=>{const on=b.getAttribute('aria-pressed')!=='true';
   view.querySelectorAll('.ovb').forEach(o=>{o.setAttribute('aria-pressed','false');view.querySelectorAll('.ov[data-ov="'+o.dataset.ov+'"]').forEach(e=>e.classList.remove('on'));});
   if(on){b.setAttribute('aria-pressed','true');view.querySelectorAll('.ov[data-ov="'+b.dataset.ov+'"]').forEach(e=>e.classList.add('on'));}
   note.textContent=on?b.dataset.note:'';});
  const sels=[...view.querySelectorAll('select[data-ctl]')];
  sels.forEach(s=>s.onchange=()=>{const k=sels.map(x=>x.value).join('|');
-  view.querySelectorAll('.variant').forEach(d=>d.hidden=d.dataset.key!==k);});
+  view.querySelectorAll('.variant').forEach(d=>d.hidden=d.dataset.key!==k);state(view);});
  const tb=view.querySelector('.tb');if(tb)tb.onclick=()=>{const on=!view.classList.contains('show-table');view.classList.toggle('show-table',on);tb.setAttribute('aria-pressed',on);};
  const ab=view.querySelector('.ab');if(ab)ab.onclick=()=>{const on=!view.classList.contains('show-about');view.classList.toggle('show-about',on);ab.setAttribute('aria-pressed',on);};});
+function state(view){const parts=[];const g=document.getElementById('grp');
+ if(g&&view.dataset.grouped&&g.value!=='all')parts.push('Grouped by '+g.selectedOptions[0].text);
+ view.querySelectorAll('select[data-ctl]').forEach(s=>{if(s.selectedIndex>0)parts.push(s.dataset.label+': '+s.selectedOptions[0].text);});
+ view.querySelector('.ovnote .state').textContent=parts.length?parts.join(' \u00b7 ')+'. ':'';}
+document.addEventListener('click',e=>document.querySelectorAll('details.more[open]').forEach(d=>{if(!d.contains(e.target))d.open=false;}));
 document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return;const i=V.indexOf(cur());
  if(e.key==='ArrowRight')location.hash=V[(i+1)%%V.length].id;if(e.key==='ArrowLeft')location.hash=V[(i-1+V.length)%%V.length].id;});
 const grp=document.getElementById('grp');if(grp)grp.onchange=()=>{
  document.querySelectorAll('.view[data-grouped]').forEach(view=>{const ks=[...view.querySelectorAll('.variant')].map(d=>d.dataset.key);
   const k=ks.includes(grp.value)?grp.value:'all';view.querySelectorAll('.variant').forEach(d=>d.hidden=d.dataset.key!==k);
-  view.querySelectorAll('.ovb').forEach(b=>{b.hidden=k!=='all';if(k!=='all'&&b.getAttribute('aria-pressed')==='true')b.click();});});};
+  view.querySelectorAll('.ovb').forEach(b=>{b.hidden=k!=='all';if(k!=='all'&&b.getAttribute('aria-pressed')==='true')b.click();});state(view);});};
 const cmp=document.getElementById('cmp');if(cmp)cmp.onclick=()=>{const on=!document.body.classList.contains('compare');
  document.body.classList.toggle('compare',on);cmp.setAttribute('aria-pressed',on);};
 window.addEventListener('hashchange',show);show();
