@@ -19,7 +19,7 @@ import os, re, sys, json, glob, time, pickle, statistics, collections
 from datetime import datetime, date, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from html import escape
-from common import subdirs, load_json, read_csv, day, date_col, missing, MIN_N
+from common import subdirs, load_json, read_csv, day, date_col, missing, MIN_N, MIN_SUMMARY
 from dash_ui import small, show, pct_txt, hbars, lines, tbl, legend, hero, stepchart, countbars, timeline, glance, Page
 import spain_common as sc
 
@@ -102,7 +102,7 @@ def one(p):
     except OSError:
         return p, None
     r = {"api": "api" in names, "sdk_dir": any(s in names for s in sc.SDK_DIRS), "types": set(), "signals": set(),
-         "day_h": {}, "night_h": {}, "night_spo2": {}, "hr_map": 0, "daily_recs": 0}
+         "day_h": {}, "night_h": {}, "night_spo2": {}, "act": {}, "night_x": {}, "hr_map": 0, "daily_recs": 0}
     api = os.path.join(d, "api")
     if r["api"]:
         try:
@@ -119,6 +119,9 @@ def one(p):
                 if not dd:
                     continue
                 r["daily_recs"] += 1
+                g_ = lambda k: rec.get(k) or 0
+                r["act"][dd] = (rec.get("steps"), (g_("moderateIntensityDurationInSeconds") + g_("vigorousIntensityDurationInSeconds")) / 60,
+                                g_("distanceInMeters") / 1000)  # later pushes for the same date replace earlier ones
                 hr = rec.get("timeOffsetHeartRateSamples")
                 if isinstance(hr, dict) and hr:
                     r["hr_map"] += 1
@@ -135,6 +138,12 @@ def one(p):
             g = lambda k: rec.get(k) or 0
             staged = g("deepSleepDurationInSeconds") + g("lightSleepDurationInSeconds") + g("remSleepInSeconds") > 0
             h = n["tst_h"] if staged else 0
+            if staged and h >= r["night_h"].get(n["night"], 0):
+                lv = n["levels"] if isinstance(n["levels"], dict) else {}
+                r["night_x"][n["night"]] = {"deep": g("deepSleepDurationInSeconds") / 3600, "light": g("lightSleepDurationInSeconds") / 3600,
+                                            "rem": g("remSleepInSeconds") / 3600, "awake": g("awakeDurationInSeconds") / 3600,
+                                            "onset": ((n["t0"] + n["off"]) % 86400) / 3600, "wake": ((n["t1"] + n["off"]) % 86400) / 3600,
+                                            "wakings": len(lv.get("awake") or [])}
             r["night_h"][n["night"]] = max(r["night_h"].get(n["night"], 0), h)
             ok2 = bool(sc.spo2_night(n["api_spo2"], n["span_h"]).get("adequate"))
             r["night_spo2"][n["night"]] = r["night_spo2"].get(n["night"], False) or ok2
@@ -299,6 +308,8 @@ for r in opened.values():  # definitions applied here, so DASH_CACHE=1 can try o
     r["days"] = {dd: h >= VALID_DAY_H for dd, h in r["day_h"].items()}
     r["nights"] = {n: h >= VALID_NIGHT_H for n, h in r["night_h"].items()}
     r.setdefault("night_spo2", {})
+    r.setdefault("act", {})
+    r.setdefault("night_x", {})
 
 # ---------- aggregates ----------
 any_data = [p for p, r in opened.items() if r["days"] or r["nights"]]
@@ -456,7 +467,7 @@ def delta(key, now):
     return "%+d" % d if d else ""
 
 
-TABS = [("overview", "Overview"), ("coverage", "Coverage"), ("time", "Over time"), ("sleep", "Sleep"), ("scores", "Questionnaires"),
+TABS = [("overview", "Overview"), ("coverage", "Coverage"), ("time", "Over time"), ("sleep", "Sleep"), ("activity", "Physical activity"), ("scores", "Questionnaires"),
         ("surveys", "Surveys"), ("about", "Changes and definitions")]
 P = Page(TABS, VD, tables=False)  # Rohan does not use the Table button on the dashboard
 view = P.view
@@ -708,6 +719,139 @@ if sr:
          sr, None, "From the pregnancy surveys, not the watch. Compare with Hours asleep, which comes from the watch: people often "
          "report more sleep than Garmin records, or less, depending on how they count time in bed.",
          controls=[("item", "Item", items), ("win", "Window", [(w, w) for w in wins])])
+
+# ---------- RQ1 (sleep) and RQ6 (physical activity) across trimesters ----------
+TRI_MARKS = [(14, "2nd trimester from 14+0"), (28, "3rd trimester from 28+0")]  # standard cut-offs; change here
+
+
+def nice(v):
+    """Round an axis top up to a tidy number (1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6 or 8 x 10^k)."""
+    import math
+    if v <= 0:
+        return 1
+    k = 10 ** math.floor(math.log10(v))
+    return next(m * k for m in (1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10) if m * k >= v)
+
+
+def by_person_week(values):
+    """values(p, r) -> iterable of (date, value) for one person. Returns {week: [person means]} (one value per person per week)."""
+    out = collections.defaultdict(list)
+    for p, a in anchor.items():
+        r = opened.get(p)
+        if not r:
+            continue
+        per = collections.defaultdict(list)
+        for d0, v in values(p, r):
+            if v is not None and d0 <= TODAY - timedelta(days=2):
+                per[sc.ga_week(a, d0)].append(v)
+        for w, vs in per.items():
+            if 4 <= w <= 42:
+                out[w].append(sum(vs) / len(vs))
+    return out
+
+
+def q(vs, f):
+    vs = sorted(vs)
+    return vs[min(len(vs) - 1, int(f * len(vs)))]
+
+
+def spread_chart(pw, name, ylab, ymax=None, yfmt=None, refs=()):
+    """Median line plus 25th and 75th percentile (dashed), weeks with 10+ people only."""
+    ws = sorted(w for w, vs in pw.items() if len(vs) >= MIN_SUMMARY)
+    if not ws:
+        return '<p class="sub">Fewer than 10 people in every week so far.</p>'
+    xs = list(range(ws[0], ws[-1] + 1))
+    get = lambda f: [q(pw[w], f) if len(pw.get(w, [])) >= MIN_SUMMARY else None for w in xs]
+    med, lo, hi = get(.5), get(.25), get(.75)
+    top = ymax or max(v for v in hi if v is not None) * 1.05
+    return legend([(name + ", median", "s1", None), ("25th to 75th percentile", "s5", None)]) + \
+        lines(xs, [("75th percentile", "s5", hi, None), ("Median", "s1", med, None), ("25th percentile", "s5", lo, None)],
+              nice(top), ylab, "week of pregnancy", vmarks=[m for m in TRI_MARKS if m[0] in xs], yfmt=yfmt, refs=refs)
+
+
+def multi_chart(series, ylab, ymax):
+    """Several medians on one chart (same unit), weeks with 10+ people."""
+    ws = sorted({w for _, _, pw in series for w, vs in pw.items() if len(vs) >= MIN_SUMMARY})
+    if not ws:
+        return '<p class="sub">Fewer than 10 people in every week so far.</p>'
+    xs = list(range(ws[0], ws[-1] + 1))
+    return legend([(n, c, None) for n, c, _ in series]) + lines(
+        xs, [(n, c, [q(pw[w], .5) if len(pw.get(w, [])) >= MIN_SUMMARY else None for w in xs], None) for n, c, pw in series],
+        ymax, ylab, "week of pregnancy", vmarks=[m for m in TRI_MARKS if m[0] in xs])
+
+
+def count_chart(pw, name):
+    ws = sorted(pw)
+    xs = list(range(ws[0], ws[-1] + 1)) if ws else []
+    return legend([(name, "s1", None)]) + lines(xs, [(name, "s1", [len(pw.get(w, [])) if len(pw.get(w, [])) >= MIN_N else None for w in xs], None)],
+                                                nice(max([len(v) for v in pw.values()] + [1])), "", "week of pregnancy", vmarks=[m for m in TRI_MARKS if m[0] in xs]) if xs else ""
+
+
+vn = lambda r: [(n, x) for n, x in r["night_x"].items() if r["nights"].get(n)]
+tst_of = lambda x: x["deep"] + x["light"] + x["rem"]
+S_DUR = by_person_week(lambda p, r: [(n, tst_of(x)) for n, x in vn(r)])
+S_STAGE = {k: by_person_week(lambda p, r, k=k: [(n, 100 * x[k] / tst_of(x)) for n, x in vn(r) if tst_of(x)]) for k in ("deep", "light", "rem")}
+S_EFF = by_person_week(lambda p, r: [(n, 100 * tst_of(x) / (tst_of(x) + x["awake"])) for n, x in vn(r) if tst_of(x) + x["awake"]])
+S_WASO = by_person_week(lambda p, r: [(n, 60 * x["awake"]) for n, x in vn(r)])
+S_WAKE_N = by_person_week(lambda p, r: [(n, x["wakings"]) for n, x in vn(r)])
+rel = lambda h: (h - 12) % 24  # hours after noon, so an evening-to-morning night is continuous
+S_ON = by_person_week(lambda p, r: [(n, rel(x["onset"])) for n, x in vn(r)])
+S_OFF = by_person_week(lambda p, r: [(n, rel(x["wake"])) for n, x in vn(r)])
+clock = lambda v: "%02d:00" % ((int(round(v)) + 12) % 24)
+def timing_chart():
+    ws = sorted({w for pw in (S_ON, S_OFF) for w, vs in pw.items() if len(vs) >= MIN_SUMMARY})
+    if not ws:
+        return '<p class="sub">Fewer than 10 people in every week so far.</p>'
+    xs = list(range(ws[0], ws[-1] + 1))
+    med = lambda pw: [q(pw[w], .5) if len(pw.get(w, [])) >= MIN_SUMMARY else None for w in xs]
+    return legend([("Sleep onset, median", "s1", None), ("Wake time, median", "s2", None)]) + \
+        lines(xs, [("Sleep onset", "s1", med(S_ON), None), ("Wake time", "s2", med(S_OFF), None)], 24, "", "week of pregnancy", vmarks=[m for m in TRI_MARKS if m[0] in xs], yfmt=clock)
+
+
+if S_DUR:
+    view("sleep", "rq1", "RQ1: across trimesters", "RQ1: how sleep changes across the first and second trimesters",
+         "Garmin sleep on valid nights, by week of pregnancy. Each person counts once per week (her mean). Weeks with fewer than 10 people left out. Dashed lines mark the trimesters.",
+         {"dur": spread_chart(S_DUR, "Hours asleep", " h", refs=[(7, "7 h")]),
+          "stage": multi_chart([("Deep, % of sleep", "s6", S_STAGE["deep"]), ("Light", "s1", S_STAGE["light"]), ("REM", "s3", S_STAGE["rem"])], "%", 100),
+          "eff": spread_chart(S_EFF, "Sleep efficiency (asleep / sleep period)", "%", 100),
+          "waso": spread_chart(S_WASO, "Awake after sleep onset", " min"),
+          "wakings": spread_chart(S_WAKE_N, "Awakenings per night", ""),
+          "timing": timing_chart(),
+          "cover": count_chart(S_DUR, "People with a valid night that week")},
+         None, "Duration, stages, efficiency, wake after sleep onset, awakenings and timing come from Garmin's sleep records "
+         "(stage totals and the sleep window). They are Garmin's estimates, not polysomnography: compare weeks, not absolute levels. "
+         "Timing is plotted as hours after noon (axis labels are clock times). Coverage shows how many people are behind each week; "
+         "the first trimester is thin because most watches start around week 12.", defn=True,
+         controls=[("m", "Measure", [("dur", "duration"), ("stage", "stages"), ("eff", "efficiency"), ("waso", "wake after onset"),
+                                     ("wakings", "awakenings"), ("timing", "onset and wake time"), ("cover", "people per week")])])
+
+# physical activity
+vd = lambda r: [(d0, a_) for d0, a_ in r["act"].items() if r["days"].get(d0)]
+A_STEPS = by_person_week(lambda p, r: [(d0, a_[0]) for d0, a_ in vd(r) if a_[0] is not None])
+A_MVPA = by_person_week(lambda p, r: [(d0, a_[1]) for d0, a_ in vd(r)])
+A_DIST = by_person_week(lambda p, r: [(d0, a_[2]) for d0, a_ in vd(r)])
+recent30 = TODAY - timedelta(days=30)
+n_steps30 = sum(any(ok and d0 >= recent30 and (r["act"].get(d0) or (None,))[0] for d0, ok in r["days"].items()) for r in opened.values())
+pmed = [statistics.median(a_[0] for d0, a_ in vd(r) if a_[0] is not None) for r in opened.values() if sum(a_[0] is not None for _, a_ in vd(r)) >= 5]
+n_vdays = sum(sum(a_[0] is not None for _, a_ in vd(r)) for r in opened.values())
+if A_STEPS:
+    view("activity", "actglance", "Activity at a glance", "Physical activity at a glance",
+         "Headline activity counts, then people with a valid day each calendar week. Click a box to open its chart.",
+         glance([(show(n_steps30), "with step data", "valid days, last 30 days", "rq6"),
+                 ("{:,}".format(int(statistics.median(pmed))) if len(pmed) >= MIN_N else "<5", "typical daily steps", "median of each person's median", "rq6"),
+                 (show(n_vdays), "valid days with steps", "all people, all weeks", "rq6")]) +
+         (legend([("People with a valid day that week", "s1", None)]) +
+          lines([c[0] for c in cal_weeks], [("With a valid day", "s1", [None if small(c[2]) else c[2] for c in cal_weeks], None)],
+                max([c[1] for c in cal_weeks] + [1]), "", "week starting", xfmt=lambda d0: d0.strftime("%d %b"),
+                vmarks=[(monday(d0), lab) for d0, lab in HOLIDAYS]) if cal_weeks else ""),
+         None, "Activity counts use valid days only, so days with the watch off most of the time do not look like inactive days.", defn=True)
+    view("activity", "rq6", "RQ6: across trimesters", "RQ6: how physical activity changes across the first and second trimesters",
+         "Garmin daily summaries on valid days, by week of pregnancy. Each person counts once per week (her mean). Weeks with fewer than 10 people left out. Dashed lines mark the trimesters.",
+         {"steps": spread_chart(A_STEPS, "Daily steps", ""), "mvpa": spread_chart(A_MVPA, "Moderate + vigorous minutes per day", " min"),
+          "dist": spread_chart(A_DIST, "Distance per day", " km"), "cover": count_chart(A_STEPS, "People with a valid day that week")},
+         None, "Steps, intensity minutes (moderate plus vigorous, as Garmin counts them) and distance from the daily summaries. "
+         "Coverage shows how many people are behind each week; the first trimester is thin because most watches start around week 12.", defn=True,
+         controls=[("m", "Measure", [("steps", "daily steps"), ("mvpa", "intensity minutes"), ("dist", "distance"), ("cover", "people per week")])])
 
 # surveys
 sv = sorted(survey, key=lambda x_: (x_[2], x_[0]))

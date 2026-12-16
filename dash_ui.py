@@ -48,11 +48,12 @@ def hbars(rows, total, unit="of open folders", lab=200, prev=None):
     return "".join(out)
 
 
-def lines(xs, series, ymax, ylab, xlab, shades=(), xfmt=str, marks=(), ghosts=(), vmarks=(), refs=()):
+def lines(xs, series, ymax, ylab, xlab, shades=(), xfmt=str, marks=(), ghosts=(), vmarks=(), refs=(), yfmt=None):
     """series: (name, css class, [y or None], overlay key or None). One y axis; None = gap (small count hidden).
     marks: (x, y, label, overlay key) drawn as diamonds. Overlay layers start hidden and are switched by buttons.
     ghosts: (css class, [y or None]) from the last run, shown only with "Compare with last run".
-    vmarks: (x, label) faint vertical event lines. refs: (y, label) faint horizontal target lines."""
+    vmarks: (x, label) faint vertical event lines. refs: (y, label) faint horizontal target lines.
+    yfmt: label function for the y ticks (e.g. clock times); default is the number plus ylab."""
     W, H, L, R, T, B = 760, 330, 48, 16, 14, 42
     sx = lambda i: L + (W - L - R) * (i / max(1, len(xs) - 1))
     sy = lambda v: T + (H - T - B) * (1 - v / ymax) if ymax else H - B
@@ -65,7 +66,7 @@ def lines(xs, series, ymax, ylab, xlab, shades=(), xfmt=str, marks=(), ghosts=()
     for t_ in (0, 0.5, 1):
         y = sy(ymax * t_)
         out.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" class="grid"/><text x="%d" y="%.1f" class="axis" text-anchor="end">%s</text>' % (
-            L, W - R, y, y, L - 6, y + 4, ("%.0f" % (ymax * t_)) + ylab))
+            L, W - R, y, y, L - 6, y + 4, yfmt(ymax * t_) if yfmt else ("%.0f" % (ymax * t_)) + ylab))
     step = max(1, len(xs) // 10)
     for i, x in enumerate(xs):
         if i % step == 0:
@@ -76,8 +77,9 @@ def lines(xs, series, ymax, ylab, xlab, shades=(), xfmt=str, marks=(), ghosts=()
             escape(lab), L, W - R, sy(y), sy(y), W - R - 2, sy(y) - 4, escape(lab)))
     for x, lab in vmarks:
         if x in xs:
-            out.append('<g><title>%s</title><line x1="%.1f" x2="%.1f" y1="%d" y2="%d" class="vmark"/><text x="%.1f" y="%d" class="axis vlab">%s</text></g>' % (
-                escape(lab), sx(xs.index(x)), sx(xs.index(x)), T, H - B, sx(xs.index(x)) + 3, H - B - 4, escape(lab)))
+            last = xs.index(x) > len(xs) * .8  # labels near the right edge read leftwards so they are not clipped
+            out.append('<g><title>%s</title><line x1="%.1f" x2="%.1f" y1="%d" y2="%d" class="vmark"/><text x="%.1f" y="%d" class="axis vlab" text-anchor="%s">%s</text></g>' % (
+                escape(lab), sx(xs.index(x)), sx(xs.index(x)), T, H - B, sx(xs.index(x)) + (-3 if last else 3), H - B - 4, "end" if last else "start", escape(lab)))
     for cls, ys in ghosts:
         pts = [(i, v) for i, v in enumerate(ys) if v is not None]
         if len(pts) > 1:
