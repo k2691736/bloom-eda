@@ -20,7 +20,7 @@ from datetime import datetime, date, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from html import escape
 from common import subdirs, load_json, read_csv, day, date_col, missing, MIN_N
-from dash_ui import small, show, pct_txt, hbars, lines, tbl, legend, hero, stepchart, countbars, Page
+from dash_ui import small, show, pct_txt, hbars, lines, tbl, legend, hero, stepchart, countbars, glance, Page
 import spain_common as sc
 
 VALID_DAY_H = float(os.environ.get("DASH_VALID_DAY_H", 10))
@@ -420,6 +420,24 @@ HOLIDAYS = [(date(2026, 3, 29), "clocks forward"), (date(2026, 4, 5), "Easter"),
 
 
 # overview
+# at a glance: counts only, each linked to its chart
+recent = TODAY - timedelta(days=30)
+n_vn = sum(any(ok and n >= recent for n, ok in r["nights"].items()) for r in opened.values())
+n_vd = sum(any(ok and d >= recent for d, ok in r["days"].items()) for r in opened.values())
+first_rows = next((n for g, l, o, n in survey if g == "Participants" and o < 20), 0)
+second_rows = next((n for g, l, o, n in survey if g == "Participants" and 20 <= o < 33), 0)
+view("overview", "glance", "At a glance", "At a glance",
+     "Key counts from this read. Click a card to open its chart.",
+     glance([(show(len(study_rows)), "enrolled", "study records", "access"),
+             ("%s of %s" % (show(n_open), show(len(folders))), "Garmin folders open", "the rest are locked for this account", "access"),
+             (show(len(any_data)), "with any Garmin data", "daily summaries or sleep", "api"),
+             (show(since["0-2 days"]), "up to date", "data from the last 2 days", "since"),
+             (show(since["over 14 days"]), "stopped sending", "nothing for over 2 weeks", "since"),
+             (show(n_vd), "with a valid day", "in the last 30 days", "ga"),
+             (show(n_vn), "with a valid night", "in the last 30 days", "nights"),
+             (show(first_rows), "first survey", "9+0 to 15+6 weeks", "surveys"),
+             (show(second_rows), "second survey", "24+0 to 30+6 weeks", "surveys")]),
+     None, "Counts under 5 show as <5. Valid day and valid night follow the definitions in the Changes and definitions tab.")
 order = ["0-2 days", "3-7 days", "8-14 days", "over 14 days"]
 SINCE_LAB = {"0-2 days": "Up to date (0-2 days)", "3-7 days": "Recent (3-7 days)", "8-14 days": "Gap (8-14 days)", "over 14 days": "Stopped (over 14 days)"}
 SINCE_CLS = {"Up to date (0-2 days)": "s1", "Recent (3-7 days)": "s3", "Gap (8-14 days)": "s6", "Stopped (over 14 days)": "s2"}
@@ -591,7 +609,7 @@ view("about", "defs", "Definitions", "Definitions used", "Change with environmen
      None, "These are first choices, open to change.")
 
 # ---------- page ----------
-stats = [("enrolled", show(len(study_rows)), "", "since"), ("open", "%s/%s" % (show(n_open), show(len(folders))), delta("open", n_open), "access"),
+stats = [("enrolled", show(len(study_rows)), "", "glance"), ("open", "%s/%s" % (show(n_open), show(len(folders))), delta("open", n_open), "access"),
          ("with data", show(len(any_data)), delta("any_data", len(any_data)), "api"),
          ("last day", latest.strftime("%d %b") if latest else "-", "", "since")]
 strip = "".join('<a class="stat" href="#%s"><b>%s</b> %s%s</a>' % (v_, escape(val_), escape(lab), ' <span class="d">%s</span>' % escape(d) if d else "")

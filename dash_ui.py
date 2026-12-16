@@ -158,6 +158,15 @@ def countbars(rows, total, attention=(), colours=None, lab=170):
     return "".join(out)
 
 
+def glance(cards):
+    """Overview grid. cards: (big value, label, note, view id or None). Each card links to the chart behind it."""
+    out = []
+    for big, label, note, vid in cards:
+        inner = '<b>%s</b><span>%s</span><small>%s</small>' % (escape(str(big)), escape(label), escape(note))
+        out.append('<a class="card" href="#%s">%s<i>open chart &rarr;</i></a>' % (vid, inner) if vid else '<div class="card">%s</div>' % inner)
+    return '<div class="glance">%s</div>' % "".join(out)
+
+
 def tbl(head, rows):
     h = "".join("<th>%s</th>" % escape(str(c)) for c in head)
     b = "".join("<tr>%s</tr>" % "".join("<td>%s</td>" % escape(str(c)) for c in r) for r in rows)
@@ -272,6 +281,10 @@ nav{display:flex;flex-direction:column;gap:2px;padding:12px 8px;border-right:1px
 .stage{position:relative;min-height:0;border:1px solid var(--grid);border-radius:10px;background:var(--panel);padding:10px;display:grid}
 .chart{min-height:0;display:flex;flex-direction:column}
 .hero{display:flex;align-items:baseline;gap:10px;margin:2px 0 6px;color:var(--ink2)}.hero b{font-size:34px;line-height:1;color:var(--ink);font-variant-numeric:tabular-nums}
+.glance{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px;align-content:start;overflow:auto;min-height:0}
+.card{display:flex;flex-direction:column;gap:3px;padding:14px 16px;border:1px solid var(--grid);border-radius:10px;color:var(--ink2);text-decoration:none;background:var(--surface)}
+a.card:hover{border-color:var(--s1)}.card b{font-size:30px;color:var(--ink);font-variant-numeric:tabular-nums;line-height:1.1}.card span{color:var(--ink)}
+.card small{color:var(--muted);font-size:12px;min-height:1.2em}.card i{font-style:normal;font-size:12px;color:var(--s1);margin-top:4px}
 .big{fill:var(--ink);font-size:26px;font-weight:bold;font-variant-numeric:tabular-nums}.track{fill:var(--shade)}.chart svg{flex:1;min-height:0;width:100%%;height:100%%}.fill-x{margin:auto 0;width:100%%}.fill-x svg{height:auto}
 .tablev{display:none;overflow:auto;min-height:0}.view.show-table .tablev{display:block}.view.show-table .chart{display:none}
 .about{display:none;position:absolute;top:10px;right:10px;width:min(340px,60%%);padding:12px 14px;background:var(--panel);border:1px solid var(--grid);border-radius:8px;box-shadow:0 4px 18px rgba(0,0,0,.12);color:var(--ink2)}
