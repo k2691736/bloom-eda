@@ -421,14 +421,15 @@ HOLIDAYS = [(date(2026, 3, 29), "clocks forward"), (date(2026, 4, 5), "Easter"),
 
 # overview
 order = ["0-2 days", "3-7 days", "8-14 days", "over 14 days"]
+SINCE_LAB = {"0-2 days": "Up to date (0-2 days)", "3-7 days": "Recent (3-7 days)", "8-14 days": "Gap (8-14 days)", "over 14 days": "Stopped (over 14 days)"}
+SINCE_CLS = {"Up to date (0-2 days)": "s1", "Recent (3-7 days)": "s3", "Gap (8-14 days)": "s6", "Stopped (over 14 days)": "s2"}
 n_since = sum(since.values())
-view("overview", "since", "Still sending data", "Days since last Garmin data",
+view("overview", "since", "Last data received", "How recently each watch sent data",
      "People with daily Garmin data, by days since their last day of data.",
-     hero(show(since["0-2 days"]), "of %s are up to date; %s have sent nothing for over 2 weeks" % (show(n_since), show(since["over 14 days"]))) +
-     countbars([(o, since[o]) for o in order], n_since, attention=("over 14 days",)),
-     tbl(["Days since last data", "Participants"], [(o, show(since[o])) for o in order]),
-     "Files reach the TRE about 36 hours after recording, so 0-2 days is normal. Over 14 days (orange) usually means the "
-     "watch is no longer worn or synced: worth raising with the study team (who they are stays in the TRE).")
+     hero(show(since["0-2 days"]), "of %s are up to date; %s have stopped sending (over 2 weeks)" % (show(n_since), show(since["over 14 days"]))) +
+     countbars([(SINCE_LAB[o], since[o]) for o in order], n_since, colours=SINCE_CLS, lab=230),
+     None, "Files reach the TRE about 36 hours after recording, so up to date means data from the last 2 days. Stopped usually "
+     "means the watch is no longer worn or synced: worth raising with the study team (who they are stays in the TRE).")
 
 # coverage
 segs = ["Open: API and SDK", "Open: API only", "Open: SDK only", "Open: neither", "Locked"]

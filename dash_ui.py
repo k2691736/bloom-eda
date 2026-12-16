@@ -134,10 +134,10 @@ def stepchart(rows):
     return "".join(out)
 
 
-def countbars(rows, total, attention=()):
+def countbars(rows, total, attention=(), colours=None, lab=170):
     """Horizontal bars as counts out of `total`, axis in people. rows: (label, count). Labels in `attention` are
-    drawn in the attention colour. Counts under 5 print as "<5" and get no bar."""
-    W, bh, gap, lab = 760, 22, 14, 170
+    drawn in the attention colour; `colours` ({label: css class}) overrides per row. Counts under 5 print as "<5" and get no bar."""
+    W, bh, gap = 760, 22, 14
     h = len(rows) * (bh + gap) + 28
     x0, x1 = lab, W - 90
     out = ['<svg viewBox="0 0 %d %d" role="img" style="max-height:%dpx;margin:auto 0">' % (W, h, int(h * 1.5))]
@@ -150,7 +150,7 @@ def countbars(rows, total, attention=()):
         if not small(k) and total:
             w = max(3, (x1 - x0) * k / total)
             out.append('<g><title>%s: %s of %s (%.0f%%)</title><rect x="%d" y="%d" width="%.1f" height="%d" rx="4" class="%s"/></g>' % (
-                escape(label), show(k), total, 100 * k / total, x0, y, w, bh, "s2" if label in attention else "s1"))
+                escape(label), show(k), total, 100 * k / total, x0, y, w, bh, (colours or {}).get(label) or ("s2" if label in attention else "s1")))
             out.append('<text x="%.1f" y="%d" class="val">%s</text>' % (x0 + w + 8, y + bh - 6, show(k)))
         else:
             out.append('<text x="%d" y="%d" class="val">%s</text>' % (x0 + 6, y + bh - 6, show(k)))
