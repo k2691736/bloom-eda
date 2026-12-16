@@ -20,7 +20,7 @@ from datetime import datetime, date, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from html import escape
 from common import subdirs, load_json, read_csv, day, date_col, missing, MIN_N
-from dash_ui import small, show, pct_txt, hbars, lines, tbl, legend, Page
+from dash_ui import small, show, pct_txt, hbars, lines, tbl, legend, hero, stepchart, countbars, Page
 import spain_common as sc
 
 VALID_DAY_H = float(os.environ.get("DASH_VALID_DAY_H", 10))
@@ -417,24 +417,28 @@ HOLIDAYS = [(date(2026, 3, 29), "clocks forward"), (date(2026, 4, 5), "Easter"),
 
 
 # overview
+def ready_chart(f):
+    return hero(show(f[-1][1]), "of %s enrolled are ready for analysis" % show(f[0][1])) + stepchart(f)
+
+
 view("overview", "ready", "Ready for analysis", "Ready for analysis",
-     "Bars as %% of enrolled. Ready = survey plus %d+ valid nights within %d days of its date. Choose the survey window and the night rule." % (READY_NIGHTS, READY_DAYS),
-     {"%s|%d" % k: hbars(f, f[0][1] or 1, "of enrolled") for k, f in FUNNELS.items()} if FUNNELS else hbars(funnel, funnel[0][1] or 1, "of enrolled"),
+     "People at each step towards a first-trimester sleep analysis. Ready = survey plus %d+ valid nights within %d days of its date." % (READY_NIGHTS, READY_DAYS),
+     {"%s|%d" % k: ready_chart(f) for k, f in FUNNELS.items()} if FUNNELS else ready_chart(funnel),
      tbl(["Step", "Participants"], [(s, show(k)) for s, k in funnel]),
-     "Each bar is a step towards analysis. 'First survey (linked)' counts first-survey rows that match an open Garmin folder: "
-     "people in locked folders drop out here, not because they skipped the survey. The last bar is the number that can enter a "
-     "first-trimester sleep analysis today. The night rule shows how much the result depends on the valid-night definition.", defn=True,
+     "Each row is a step towards analysis; the right-hand note says how many were lost since the step before. "
+     "'First survey (linked)' counts survey rows that match an open Garmin folder: people in locked folders drop out there, "
+     "not because they skipped the survey. Under More you can switch to the second survey or a different night rule.", defn=True,
      controls=[("win", "Survey", [("first", "first (9-15 wk)"), ("second", "second (24-30 wk)")]),
                ("rule", "Night rule", [(str(int(VALID_NIGHT_H)), "%d+ h (current)" % VALID_NIGHT_H)] + [(str(r_), "%d+ h" % r_) for r_ in (3, 4, 5) if r_ != int(VALID_NIGHT_H)])])
 order = ["0-2 days", "3-7 days", "8-14 days", "over 14 days"]
 n_since = sum(since.values())
 view("overview", "since", "Still sending data", "Days since last Garmin data",
-     "Out of %s participants with daily data." % show(n_since),
-     hbars([(o, since[o]) for o in order], n_since, "of participants with data",
-           prev={o: 100 * (prev["since"].get(o, 0)) / max(1, sum(prev["since"].values())) for o in order} if prev and prev.get("since") else None),
+     "People with daily Garmin data, by days since their last day of data.",
+     hero(show(since["0-2 days"]), "of %s are up to date; %s have sent nothing for over 2 weeks" % (show(n_since), show(since["over 14 days"]))) +
+     countbars([(o, since[o]) for o in order], n_since, attention=("over 14 days",)),
      tbl(["Days since last data", "Participants"], [(o, show(since[o])) for o in order]),
-     "Files reach the TRE about 36 hours after recording, so 0-2 days is normal. Over 14 days usually means the watch is "
-     "no longer worn or synced: worth raising with the study team (who they are stays in the TRE).")
+     "Files reach the TRE about 36 hours after recording, so 0-2 days is normal. Over 14 days (orange) usually means the "
+     "watch is no longer worn or synced: worth raising with the study team (who they are stays in the TRE).")
 
 # coverage
 segs = ["Open: API and SDK", "Open: API only", "Open: SDK only", "Open: neither", "Locked"]

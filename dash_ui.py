@@ -107,6 +107,57 @@ def lines(xs, series, ymax, ylab, xlab, shades=(), xfmt=str, marks=(), ghosts=()
     return "".join(out)
 
 
+def hero(big, rest):
+    """One headline figure above a chart: a big number and a short plain sentence."""
+    return '<div class="hero"><b>%s</b> <span>%s</span></div>' % (escape(str(big)), escape(rest))
+
+
+def stepchart(rows):
+    """Steps towards a goal, as counts. rows: (label, count). Big count on the left, a bar scaled to the first step,
+    and how many were lost since the previous step. Counts under 5 print as "<5" and get no bar."""
+    W, rh, x0 = 760, 58, 170
+    x1 = W - 120
+    top = rows[0][1] if rows and rows[0][1] else 1
+    out = ['<svg viewBox="0 0 %d %d" role="img" style="max-height:%dpx;margin:auto 0">' % (W, rh * len(rows) + 6, int((rh * len(rows) + 6) * 1.4))]
+    for i, (label, k) in enumerate(rows):
+        y = i * rh + 6
+        out.append('<text x="%d" y="%d" class="big" text-anchor="end">%s</text>' % (x0 - 16, y + 34, show(k)))
+        out.append('<text x="%d" y="%d" class="lab">%s</text>' % (x0, y + 14, escape(label)))
+        out.append('<rect x="%d" y="%d" width="%d" height="14" rx="4" class="track"/>' % (x0, y + 22, x1 - x0))
+        if not small(k):
+            out.append('<g><title>%s: %s of %s</title><rect x="%d" y="%d" width="%.1f" height="14" rx="4" class="s1"/></g>' % (
+                escape(label), show(k), show(top), x0, y + 22, max(3, (x1 - x0) * k / top)))
+        if i:
+            lost = rows[i - 1][1] - k
+            out.append('<text x="%d" y="%d" class="axis">%s</text>' % (x1 + 10, y + 34, "no loss" if lost <= 0 else "%s fewer" % show(lost)))
+    out.append("</svg>")
+    return "".join(out)
+
+
+def countbars(rows, total, attention=()):
+    """Horizontal bars as counts out of `total`, axis in people. rows: (label, count). Labels in `attention` are
+    drawn in the attention colour. Counts under 5 print as "<5" and get no bar."""
+    W, bh, gap, lab = 760, 22, 14, 170
+    h = len(rows) * (bh + gap) + 28
+    x0, x1 = lab, W - 90
+    out = ['<svg viewBox="0 0 %d %d" role="img" style="max-height:%dpx;margin:auto 0">' % (W, h, int(h * 1.5))]
+    for v in (0, total // 2, total):
+        x = x0 + (x1 - x0) * v / (total or 1)
+        out.append('<line x1="%.0f" x2="%.0f" y1="0" y2="%d" class="grid"/><text x="%.0f" y="%d" class="axis" text-anchor="middle">%s</text>' % (x, x, h - 20, x, h - 5, v))
+    for i, (label, k) in enumerate(rows):
+        y = i * (bh + gap) + 4
+        out.append('<text x="%d" y="%d" class="lab" text-anchor="end">%s</text>' % (lab - 10, y + bh - 6, escape(label)))
+        if not small(k) and total:
+            w = max(3, (x1 - x0) * k / total)
+            out.append('<g><title>%s: %s of %s (%.0f%%)</title><rect x="%d" y="%d" width="%.1f" height="%d" rx="4" class="%s"/></g>' % (
+                escape(label), show(k), total, 100 * k / total, x0, y, w, bh, "s2" if label in attention else "s1"))
+            out.append('<text x="%.1f" y="%d" class="val">%s</text>' % (x0 + w + 8, y + bh - 6, show(k)))
+        else:
+            out.append('<text x="%d" y="%d" class="val">%s</text>' % (x0 + 6, y + bh - 6, show(k)))
+    out.append("</svg>")
+    return "".join(out)
+
+
 def tbl(head, rows):
     h = "".join("<th>%s</th>" % escape(str(c)) for c in head)
     b = "".join("<tr>%s</tr>" % "".join("<td>%s</td>" % escape(str(c)) for c in r) for r in rows)
@@ -216,7 +267,9 @@ nav{display:flex;flex-direction:column;gap:2px;padding:12px 8px;border-right:1px
 .dig{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.dig button{font:inherit;font-size:12px;padding:4px 10px;border-radius:6px;border:1px solid var(--grid);background:var(--panel);color:var(--ink2);cursor:pointer}
 .dig button[aria-pressed="true"]{border-color:var(--ink2);color:var(--ink);background:var(--shade)}
 .stage{position:relative;min-height:0;border:1px solid var(--grid);border-radius:10px;background:var(--panel);padding:10px;display:grid}
-.chart{min-height:0;display:flex;flex-direction:column}.chart svg{flex:1;min-height:0;width:100%%;height:100%%}.fill-x{margin:auto 0;width:100%%}.fill-x svg{height:auto}
+.chart{min-height:0;display:flex;flex-direction:column}
+.hero{display:flex;align-items:baseline;gap:10px;margin:2px 0 6px;color:var(--ink2)}.hero b{font-size:34px;line-height:1;color:var(--ink);font-variant-numeric:tabular-nums}
+.big{fill:var(--ink);font-size:26px;font-weight:bold;font-variant-numeric:tabular-nums}.track{fill:var(--shade)}.chart svg{flex:1;min-height:0;width:100%%;height:100%%}.fill-x{margin:auto 0;width:100%%}.fill-x svg{height:auto}
 .tablev{display:none;overflow:auto;min-height:0}.view.show-table .tablev{display:block}.view.show-table .chart{display:none}
 .about{display:none;position:absolute;top:10px;right:10px;width:min(340px,60%%);padding:12px 14px;background:var(--panel);border:1px solid var(--grid);border-radius:8px;box-shadow:0 4px 18px rgba(0,0,0,.12);color:var(--ink2)}
 .view.show-about .about{display:block}.about p{margin:6px 0 0}
