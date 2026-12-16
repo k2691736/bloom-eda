@@ -423,7 +423,9 @@ document.querySelectorAll('.view').forEach(view=>{
   if(on){b.setAttribute('aria-pressed','true');view.querySelectorAll('.ov[data-ov="'+b.dataset.ov+'"]').forEach(e=>e.classList.add('on'));}
   note.textContent=on?b.dataset.note:'';});
  const sels=[...view.querySelectorAll('select[data-ctl]')];
- sels.forEach(s=>s.onchange=()=>update(view));
+ sels.forEach(s=>s.onchange=()=>{  // linked menus: the same setting (e.g. nightcut) follows on every chart
+  document.querySelectorAll('select[data-ctl="'+s.dataset.ctl+'"]').forEach(o=>{if(o!==s&&[...o.options].some(x=>x.value===s.value)){o.value=s.value;update(o.closest('.view'));}});
+  update(view);});
  const tb=view.querySelector('.tb');if(tb)tb.onclick=()=>{const on=!view.classList.contains('show-table');view.classList.toggle('show-table',on);tb.setAttribute('aria-pressed',on);};
  const ab=view.querySelector('.ab');if(ab)ab.onclick=()=>{const on=!view.classList.contains('show-about');view.classList.toggle('show-about',on);ab.setAttribute('aria-pressed',on);};});
 function state(view){const parts=[];const g=document.getElementById('grp');
