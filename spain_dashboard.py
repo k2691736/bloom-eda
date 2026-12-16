@@ -15,7 +15,7 @@ Definitions (change with environment variables; the page prints the values used)
 Writes ~/spain_figs/dashboard/dashboard_<date>.html, latest.html and last_run.json (totals for "change since last run").
 Run in the TRE: python3 spain_dashboard.py && xdg-open ~/spain_figs/dashboard/latest.html
 """
-import os, re, sys, json, glob, time, pickle, collections
+import os, re, sys, json, glob, time, pickle, statistics, collections
 from datetime import datetime, date, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from html import escape
@@ -527,7 +527,27 @@ if wks:
          defn=True, grouped=True,
          overlays=[("send", "Drop-out", "Dashed: % of people who reached the week with any Garmin data. The gap above the valid line is wear too short to count; a fall in the dashed line is drop-out.")])
 
-    # sleep tab (v0): valid nights, hours asleep, usable SpO2, all by week of pregnancy
+    # sleep tab: at a glance first (counts), then valid nights, hours asleep, usable SpO2 by week of pregnancy
+    per_med = [statistics.median(h for n, h in r["night_h"].items() if r["nights"].get(n)) for r in opened.values()
+               if sum(r["nights"].values()) >= 5]
+    n_valid = sum(sum(r["nights"].values()) for r in opened.values())
+    n_spo2 = sum(sum(bool(r["night_spo2"].get(n)) for n, ok in r["nights"].items() if ok) for r in opened.values())
+    typ = "%.1f h" % statistics.median(per_med) if len(per_med) >= MIN_N else "<5"
+    sx_ = [c[0] for c in cal_weeks]
+    view("sleep", "sleepglance", "Sleep at a glance", "Sleep at a glance",
+         "Headline sleep counts, then people with a valid night each calendar week. Click a box to open its chart.",
+         glance([(show(n_vn), "with a valid night", "in the last 30 days", "nights"),
+                 (typ, "typical hours asleep", "median of each person's median, valid nights", "asleep"),
+                 (show(n_valid), "valid nights recorded", "all people, all weeks", "nights"),
+                 (show(n_spo2), "valid nights with usable SpO2", "enough overnight readings", "spo2")], compact=False) +
+         (legend([("People with a valid night that week", "s1", None)]) +
+          lines(sx_, [("With a valid night", "s1", [None if small(c[3]) else c[3] for c in cal_weeks], None)],
+                max([c[1] for c in cal_weeks] + [1]), "", "week starting", xfmt=lambda d0: d0.strftime("%d %b"),
+                vmarks=[(monday(d0), lab) for d0, lab in HOLIDAYS]) if sx_ else ""),
+         None, "Counts under 5 show as <5. Typical hours asleep uses people with at least 5 valid nights. The chart's top is the "
+         "number of people who had started wearing the watch, so the space above the line is people without a valid night that week.", defn=True)
+
+    # valid nights, hours asleep, usable SpO2 by week of pregnancy
     n_prev = [("s1", [prev["ga"].get(str(w), [None, None])[1] for w in wks])] if prev and prev.get("ga") else ()
     chart = by_group("vnight", "poss", "Valid nights")
     chart["all"] = legend([("Valid nights", "s1", None)]) + lines(wks, [("Valid nights", "s1", [wv(ga, "vnight", w) for w in wks], None)],
