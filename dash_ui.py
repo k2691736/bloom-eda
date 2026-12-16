@@ -158,6 +158,26 @@ def countbars(rows, total, attention=(), colours=None, lab=170):
     return "".join(out)
 
 
+def timeline(bands, cuts=(), span=21):
+    """Days-back timeline: today on the left. bands: (label, first day, last day or None = open-ended, count, css class),
+    drawn as coloured stretches with the count above. cuts: (day, label) dashed markers. Counts under 5 print as "<5"."""
+    W, x0, x1, y = 760, 30, 730, 92
+    sx = lambda d: x0 + (x1 - x0) * min(d, span) / span
+    out = ['<svg viewBox="0 0 %d 170" role="img" style="max-height:300px;margin:auto 0">' % W]
+    for lab, a, b, k, cls in bands:
+        xa, xb = sx(a), sx(span if b is None else b + 1)
+        out.append('<g><title>%s: %s</title><rect x="%.1f" y="%d" width="%.1f" height="26" rx="4" class="%s"/></g>' % (escape(lab), show(k), xa + 1, y, xb - xa - 2, cls))
+        out.append('<text x="%.1f" y="%d" class="big" text-anchor="middle">%s</text>' % ((xa + xb) / 2, y - 14, show(k)))
+        out.append('<text x="%.1f" y="%d" class="lab" text-anchor="middle">%s</text>' % ((xa + xb) / 2, y + 46, escape(lab)))
+    for d, lab in ((0, "today"), (3, "3 days ago"), (8, "8 days"), (15, "15 days"), (span, "%d+ days" % span)):
+        out.append('<text x="%.1f" y="%d" class="axis" text-anchor="%s">%s</text>' % (sx(d), y + 64, "start" if d == 0 else "end" if d == span else "middle", lab))
+    for d, lab in cuts:
+        out.append('<line x1="%.1f" x2="%.1f" y1="%d" y2="%d" class="vmark"/><text x="%.1f" y="%d" class="axis vlab" text-anchor="middle">%s</text>' % (
+            sx(d), sx(d), y - 44, y + 32, sx(d), y - 48, escape(lab)))
+    out.append("</svg>")
+    return "".join(out)
+
+
 def glance(cards):
     """Overview grid. cards: (big value, label, note, view id or None). Each card links to the chart behind it."""
     out = []

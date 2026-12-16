@@ -20,7 +20,7 @@ from datetime import datetime, date, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from html import escape
 from common import subdirs, load_json, read_csv, day, date_col, missing, MIN_N
-from dash_ui import small, show, pct_txt, hbars, lines, tbl, legend, hero, stepchart, countbars, glance, Page
+from dash_ui import small, show, pct_txt, hbars, lines, tbl, legend, hero, stepchart, countbars, timeline, glance, Page
 import spain_common as sc
 
 VALID_DAY_H = float(os.environ.get("DASH_VALID_DAY_H", 10))
@@ -443,9 +443,11 @@ SINCE_LAB = {"0-2 days": "Up to date (0-2 days)", "3-7 days": "Recent (3-7 days)
 SINCE_CLS = {"Up to date (0-2 days)": "s1", "Recent (3-7 days)": "s3", "Gap (8-14 days)": "s6", "Stopped (over 14 days)": "s2"}
 n_since = sum(since.values())
 view("overview", "since", "Last data received", "How recently each watch sent data",
-     "People with daily Garmin data, by days since their last day of data.",
+     "People with daily Garmin data, by how many days ago their watch last sent data. Today is on the left.",
      hero(show(since["0-2 days"]), "of %s are up to date; %s have stopped sending (over 2 weeks)" % (show(n_since), show(since["over 14 days"]))) +
-     countbars([(SINCE_LAB[o], since[o]) for o in order], n_since, colours=SINCE_CLS, lab=230),
+     timeline([("Up to date", 0, 2, since["0-2 days"], "s1"), ("Recent", 3, 7, since["3-7 days"], "s3"),
+               ("Gap", 8, 14, since["8-14 days"], "s6"), ("Stopped", 15, None, since["over 14 days"], "s2")],
+              cuts=[(3, "up to date until here"), (15, "stopped from here")]),
      None, "Files reach the TRE about 36 hours after recording, so up to date means data from the last 2 days. Stopped usually "
      "means the watch is no longer worn or synced: worth raising with the study team (who they are stays in the TRE).")
 
