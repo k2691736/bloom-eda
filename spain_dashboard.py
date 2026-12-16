@@ -426,17 +426,24 @@ n_vn = sum(any(ok and n >= recent for n, ok in r["nights"].items()) for r in ope
 n_vd = sum(any(ok and d >= recent for d, ok in r["days"].items()) for r in opened.values())
 first_rows = next((n for g, l, o, n in survey if g == "Participants" and o < 20), 0)
 second_rows = next((n for g, l, o, n in survey if g == "Participants" and 20 <= o < 33), 0)
-gw = sorted(w for w, s in ga.items() if len(s["people"]) >= MIN_N)
-gwks = list(range(gw[0], gw[-1] + 1)) if gw else []
-gval = lambda w: 100 * ga[w]["vday"] / ga[w]["poss"] if w in ga and len(ga[w]["people"]) >= MIN_N and ga[w]["vday"] >= MIN_N and ga[w]["poss"] else None
+# onboarding over time: cumulative enrolled (study records) and started wearing (first Garmin day), by calendar week
+ob_x = [c[0] for c in cal_weeks]
+ob_enrol, ob_start, cum = [], [], sum(n for w, n in enrol_week.items() if ob_x and w < ob_x[0])
+for c in cal_weeks:
+    cum += enrol_week.get(c[0], 0)
+    ob_enrol.append(cum)
+    ob_start.append(c[1])
+hide = lambda v: None if small(v) else v
 view("overview", "glance", "At a glance", "At a glance",
-     "Three key counts, then valid days across pregnancy. Click a box to open its chart.",
+     "Three key counts, then onboarding over time. Click a box to open its chart.",
      glance([(show(since["0-2 days"]), "up to date", "", "since"), (show(since["over 14 days"]), "stopped sending", "", "since"),
              (show(n_vd), "with a valid day in the last 30 days", "", "ga")], compact=True) +
-     (legend([("Valid days, % of possible days", "s1", None)]) +
-      lines(gwks, [("Valid days", "s1", [gval(w) for w in gwks], None)], 100, "%", "week of pregnancy", [(a_, b_, l_) for a_, b_, l_ in WINDOWS]) if gwks else ""),
-     None, "Up to date = data from the last 2 days; stopped = nothing for over 2 weeks. The chart is the same as Over time, "
-     "By pregnancy week: % of possible days that were valid, survey windows shaded. Counts under 5 show as <5.", defn=True)
+     (legend([("Enrolled (cumulative)", "s5", None), ("Started wearing the watch (cumulative)", "s1", None)]) +
+      lines(ob_x, [("Enrolled", "s5", [hide(v) for v in ob_enrol], None), ("Started wearing", "s1", [hide(v) for v in ob_start], None)],
+            max(ob_enrol + ob_start + [1]), "", "week starting", xfmt=lambda d0: d0.strftime("%d %b"),
+            vmarks=[(monday(d0), lab) for d0, lab in HOLIDAYS]) if ob_x else ""),
+     None, "Enrolled = study records by enrolment date. Started wearing = first day of any Garmin data. The gap between the lines "
+     "is people enrolled but not yet sending Garmin data (or in locked folders). The current week is left out; counts under 5 are not drawn.")
 order = ["0-2 days", "3-7 days", "8-14 days", "over 14 days"]
 SINCE_LAB = {"0-2 days": "Up to date (0-2 days)", "3-7 days": "Recent (3-7 days)", "8-14 days": "Gap (8-14 days)", "over 14 days": "Stopped (over 14 days)"}
 SINCE_CLS = {"Up to date (0-2 days)": "s1", "Recent (3-7 days)": "s3", "Gap (8-14 days)": "s6", "Stopped (over 14 days)": "s2"}
