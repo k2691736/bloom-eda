@@ -19,7 +19,7 @@ import os, re, sys, json, glob, time, pickle, collections
 from datetime import datetime, date, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from html import escape
-from common import subdirs, load_json, read_csv, day, date_col, MIN_N
+from common import subdirs, load_json, read_csv, day, date_col, missing, MIN_N
 import spain_common as sc
 
 VALID_DAY_H = float(os.environ.get("DASH_VALID_DAY_H", 10))
@@ -113,7 +113,7 @@ def one(p):
     except OSError:
         return p, None
     r = {"api": "api" in names, "sdk_dir": any(s in names for s in sc.SDK_DIRS), "types": set(), "signals": set(),
-         "day_h": {}, "night_h": {}, "hr_map": 0, "daily_recs": 0}
+         "day_h": {}, "night_h": {}, "night_spo2": {}, "hr_map": 0, "daily_recs": 0}
     api = os.path.join(d, "api")
     if r["api"]:
         try:
@@ -147,6 +147,8 @@ def one(p):
             staged = g("deepSleepDurationInSeconds") + g("lightSleepDurationInSeconds") + g("remSleepInSeconds") > 0
             h = n["tst_h"] if staged else 0
             r["night_h"][n["night"]] = max(r["night_h"].get(n["night"], 0), h)
+            ok2 = bool(sc.spo2_night(n["api_spo2"], n["span_h"]).get("adequate"))
+            r["night_spo2"][n["night"]] = r["night_spo2"].get(n["night"], False) or ok2
     if SDK and r["sdk_dir"]:
         r["signals"] = sdk_signals(d)
     return p, r
@@ -166,14 +168,32 @@ def read_all():
             if i % 20 == 0:
                 sys.stderr.write("  %d of %d folders (%.0f s)\n" % (i, len(folders), time.time() - t_start))
     opened = {p: r for p, r in people.items() if r is not None}
+    monday = lambda d0: d0 - timedelta(days=d0.weekday())
     try:
-        n_study = len(read_csv(sc.study_file())) if sc.study_file() else 0
+        srows = read_csv(sc.study_file()) if sc.study_file() else []
     except (OSError, PermissionError):
-        n_study = 0
+        srows = []
+    n_study = len(srows)
+    enrol_week, model, model_col = collections.Counter(), {}, None
+    if srows:
+        ec = next((c for c in srows[0] if re.search(r"creation", c, re.I)), None) or date_col(srows)
+        for row in srows:
+            d0 = day(row.get(ec)) if ec else None
+            if d0:
+                enrol_week[monday(d0)] += 1
+        for c in srows[0]:  # watch model: a model/device column with a few distinct values (not serial numbers)
+            if re.search(r"model|device|watch", c, re.I) and not re.search(r"serial|number|id$|date", c, re.I):
+                vals = {str(row.get(c)).strip() for row in srows if not missing(row.get(c))}
+                if 2 <= len(vals) <= 6:
+                    model_col = c
+                    break
+        if model_col:
+            model = {p: str(row.get(model_col)).strip() for p, row in sc.link(srows, list(opened)).items() if not missing(row.get(model_col))}
 
     ids = list(opened)
     survey = []  # (group, label, order, rows)
-    survey_people = {}  # participant survey label -> set of linked open folders (participant-level, cache only)
+    survey_dates = {}  # participant survey label -> {linked open folder: completion date} (participant-level, cache only)
+    survey_week = collections.Counter()  # participant survey rows per calendar week (aggregate)
     for f in sorted(glob.glob(os.path.join(sc.CSV_DIR, "*.csv"))):
         b = os.path.basename(f)
         grp = "Partners" if re.search(r"partner|supporter", b, re.I) else ("Participants" if re.search(r"pregnant|participant", b, re.I) else None)
@@ -193,7 +213,12 @@ def read_all():
             continue
         survey.append((grp, label, order, len(rows)))
         if grp == "Participants" and rows:
-            survey_people[label] = set(sc.link(rows, ids))
+            dc_ = date_col(rows)
+            for row in rows:
+                d0 = day(row.get(dc_)) if dc_ else None
+                if d0:
+                    survey_week[monday(d0)] += 1
+            survey_dates[label] = {p: (day(row.get(dc_)) if dc_ else None) for p, row in sc.link(rows, ids).items()}
 
     anchor, anchor_note = sc.gestation_anchor(ids)
     t1_dates = {}
@@ -213,7 +238,8 @@ def read_all():
             root_locked.append(dn)
     last = load_json(last_path) if os.path.exists(last_path) else None
     return dict(read_date=TODAY, folders=folders, people=people, n_study=n_study, survey=survey, anchor=anchor,
-                anchor_note=anchor_note, t1_dates=t1_dates, survey_people=survey_people, root_dirs=root_dirs, root_locked=root_locked, last=last)
+                anchor_note=anchor_note, t1_dates=t1_dates, survey_dates=survey_dates, survey_week=survey_week,
+                enrol_week=enrol_week, model=model, model_col=model_col, root_dirs=root_dirs, root_locked=root_locked, last=last)
 
 
 if USE_CACHE and os.path.exists(CACHE):
@@ -228,25 +254,42 @@ else:
 TODAY = D["read_date"]
 folders, people, survey, anchor, anchor_note, t1_dates = D["folders"], D["people"], D["survey"], D["anchor"], D["anchor_note"], D["t1_dates"]
 root_dirs, root_locked, last = D["root_dirs"], D["root_locked"], D["last"]
-survey_people = D.get("survey_people", {})  # older caches lack it: survey overlay then stays empty
+survey_dates = D.get("survey_dates", {})  # older caches lack these: overlays then stay empty
+survey_people = {k: set(v) for k, v in survey_dates.items()}
+survey_week, enrol_week = D.get("survey_week", collections.Counter()), D.get("enrol_week", collections.Counter())
+model, model_col = D.get("model", {}), D.get("model_col")
 study_rows = [None] * D["n_study"]
 opened = {p: r for p, r in people.items() if r is not None}
 n_open = len(opened)
 for r in opened.values():  # definitions applied here, so DASH_CACHE=1 can try other thresholds
     r["days"] = {dd: h >= VALID_DAY_H for dd, h in r["day_h"].items()}
     r["nights"] = {n: h >= VALID_NIGHT_H for n, h in r["night_h"].items()}
+    r.setdefault("night_spo2", {})
 
 # ---------- aggregates ----------
 any_data = [p for p, r in opened.items() if r["days"] or r["nights"]]
 all_days = [dd for r in opened.values() for dd in r["days"]]
 latest = max(all_days) if all_days else None
-ready = 0
-for p, d0 in t1_dates.items():
-    nights = opened[p]["nights"]
-    if sum(ok for n, ok in nights.items() if d0 <= n < d0 + timedelta(days=READY_DAYS)) >= READY_NIGHTS:
-        ready += 1
-funnel = [("Enrolled", len(study_rows)), ("Garmin folder open", n_open), ("Any Garmin data", len(any_data)),
-          ("First survey (linked)", len(t1_dates)), ("Ready (%d+ nights in %d d)" % (READY_NIGHTS, READY_DAYS), ready)]
+def ready_count(dates, night_h):
+    """People with READY_NIGHTS+ nights of night_h+ h (staged) within READY_DAYS of their survey date."""
+    k = 0
+    for p, d0 in dates.items():
+        if not d0 or p not in opened:
+            continue
+        nh = opened[p]["night_h"]
+        if sum(h >= night_h for n, h in nh.items() if d0 <= n < d0 + timedelta(days=READY_DAYS)) >= READY_NIGHTS:
+            k += 1
+    return k
+
+
+ready = ready_count(t1_dates, VALID_NIGHT_H)
+SECOND = "24+0 to 30+6 weeks"
+FUNNELS = {}  # (window, night rule) -> funnel rows
+for win, dates, lab in (("first", t1_dates, "First survey (linked)"), ("second", {p: d for p, d in survey_dates.get(SECOND, {}).items() if d}, "Second survey (linked)")):
+    for rule in (3, 4, 5):
+        FUNNELS[(win, rule)] = [("Enrolled", len(study_rows)), ("Garmin folder open", n_open), ("Any Garmin data", len(any_data)),
+                                (lab, len(dates)), ("Ready (%d+ nights of %d+ h in %d d)" % (READY_NIGHTS, rule, READY_DAYS), ready_count(dates, rule))]
+funnel = FUNNELS.get(("first", int(VALID_NIGHT_H))) or [("Enrolled", len(study_rows)), ("Ready", ready)]
 
 access = collections.Counter()
 for p, r in people.items():
@@ -265,24 +308,43 @@ api_cov = collections.Counter(t for r in opened.values() for t in r["types"])
 sdk_cov = collections.Counter(s for r in opened.values() for s in r["signals"])
 
 # by week of pregnancy: valid days (nights) as % of possible days, among people who had started wearing and reached that week
-ga = collections.defaultdict(lambda: {"people": set(), "poss": 0, "vday": 0, "vnight": 0, "anyp": set()})
-for p, a in anchor.items():
-    r = opened.get(p)
-    if not r or not r["days"]:
-        continue
-    first = min(list(r["days"]) + list(r["nights"]))
-    dd = first
-    while dd <= TODAY - timedelta(days=2):  # last 2 days left out: files land about 36 h late
-        w = sc.ga_week(a, dd)
-        if 4 <= w <= 42:
-            g = ga[w]
-            g["people"].add(p)
-            g["poss"] += 1
-            g["vday"] += bool(r["days"].get(dd))
-            g["vnight"] += bool(r["nights"].get(dd))
-            if dd in r["days"] or dd in r["nights"]:
-                g["anyp"].add(p)
-        dd += timedelta(days=1)
+def ga_stats(pset):
+    ga = collections.defaultdict(lambda: {"people": set(), "poss": 0, "vday": 0, "vnight": 0, "n7": 0, "spo2": 0, "anyp": set()})
+    for p, a in anchor.items():
+        r = opened.get(p)
+        if p not in pset or not r or not r["days"]:
+            continue
+        dd = min(list(r["days"]) + list(r["nights"]))
+        while dd <= TODAY - timedelta(days=2):  # last 2 days left out: files land about 36 h late
+            w = sc.ga_week(a, dd)
+            if 4 <= w <= 42:
+                g = ga[w]
+                g["people"].add(p)
+                g["poss"] += 1
+                g["vday"] += bool(r["days"].get(dd))
+                vn = bool(r["nights"].get(dd))
+                g["vnight"] += vn
+                g["n7"] += vn and r["night_h"].get(dd, 0) >= 7
+                g["spo2"] += vn and bool(r["night_spo2"].get(dd))
+                if dd in r["days"] or dd in r["nights"]:
+                    g["anyp"].add(p)
+            dd += timedelta(days=1)
+    return ga
+
+
+ga = ga_stats(set(opened))
+season_of = lambda d0: {12: "Dec-Feb", 1: "Dec-Feb", 2: "Dec-Feb", 3: "Mar-May", 4: "Mar-May", 5: "Mar-May",
+                        6: "Jun-Aug", 7: "Jun-Aug", 8: "Jun-Aug"}.get(d0.month, "Sep-Nov")
+SPLITS = {}  # split name -> [(group label, ga stats)]
+groups = collections.defaultdict(set)
+for p, r in opened.items():
+    if r["days"]:
+        groups[season_of(min(r["days"]))].add(p)
+SPLITS["season"] = [("started " + g, ga_stats(ps)) for g, ps in sorted(groups.items()) if len(ps) >= MIN_N]
+groups = collections.defaultdict(set)
+for p, m in model.items():
+    groups[m].add(p)
+SPLITS["model"] = [(g, ga_stats(ps)) for g, ps in sorted(groups.items(), key=lambda kv: -len(kv[1])) if len(ps) >= MIN_N][:3]
 
 # active over calendar weeks
 monday = lambda d0: d0 - timedelta(days=d0.weekday())
@@ -303,7 +365,7 @@ if weeks_all:
     w, cum = min(weeks_all), 0
     while w < monday(TODAY - timedelta(days=2)):  # current week and upload delay left out
         cum += started[w]
-        cal_weeks.append((w, cum, active[w], active_n[w]))
+        cal_weeks.append((w, cum, active[w], active_n[w], enrol_week.get(w, 0), survey_week.get(w, 0)))
         w += timedelta(days=7)
 
 since = collections.Counter()
@@ -326,7 +388,12 @@ for a, b, lab in WINDOWS:
 cgm_hits = [dn for dn in root_dirs if re.search(r"cgm|glucose|libre|dexcom", dn, re.I) and not re.search(r"byod", dn, re.I)]
 totals = {"date": str(TODAY), "folders": len(folders), "open": n_open, "any_data": len(any_data), "ready": ready,
           "locked_top": len(root_locked), "cgm_folders": len(cgm_hits),
-          "surveys": {"%s %s" % (g, l): n for g, l, _, n in survey}}
+          "surveys": {"%s %s" % (g, l): n for g, l, _, n in survey},
+          # aggregate series for "compare with last run" (no IDs, weeks with fewer than 5 people left out)
+          "series": {"ga": {str(w): [round(100 * s["vday"] / s["poss"], 1), round(100 * s["vnight"] / s["poss"], 1)]
+                            for w, s in ga.items() if len(s["people"]) >= MIN_N and s["poss"]},
+                     "since": dict(since), "api": dict(api_cov), "sdk": dict(sdk_cov)}}
+prev = (last or {}).get("series") if last and last.get("date") else None
 
 
 # ---------- HTML pieces ----------
@@ -335,7 +402,8 @@ totals = {"date": str(TODAY), "folders": len(folders), "open": n_open, "any_data
 VD = "Valid day = heart-rate samples in %g+ clock hours. Valid night = staged sleep with %g+ h asleep." % (VALID_DAY_H, VALID_NIGHT_H)
 
 
-def hbars(rows, total, unit="of open folders", lab=200):
+def hbars(rows, total, unit="of open folders", lab=200, prev=None):
+    """prev: {label: % last run}, drawn as a faint outline shown only with "Compare with last run"."""
     """rows: (label, count). Bars as % of total; counts under 5 get no bar."""
     W, bh, gap = 760, 18, 8
     h = len(rows) * (bh + gap) + 26
@@ -348,6 +416,9 @@ def hbars(rows, total, unit="of open folders", lab=200):
         y = i * (bh + gap) + 4
         out.append('<text x="%d" y="%d" class="lab" text-anchor="end">%s</text>' % (lab - 8, y + bh - 5, escape(label)))
         txt = pct_txt(k, total)
+        if prev and prev.get(label) is not None:
+            out.append('<g class="ghost"><title>last run: %.0f%%</title><rect x="%d" y="%d" width="%.1f" height="%d" rx="4" class="ghostr"/></g>' % (
+                prev[label], x0, y - 2, max(2, (x1 - x0) * prev[label] / 100), bh + 4))
         if not small(k) and total:
             wbar = max(2, (x1 - x0) * k / total)
             out.append('<g><title>%s: %s (%s %s)</title><rect x="%d" y="%d" width="%.1f" height="%d" rx="4" class="s1"/></g>' % (
@@ -359,7 +430,8 @@ def hbars(rows, total, unit="of open folders", lab=200):
     return "".join(out)
 
 
-def lines(xs, series, ymax, ylab, xlab, shades=(), xfmt=str, marks=()):
+def lines(xs, series, ymax, ylab, xlab, shades=(), xfmt=str, marks=(), ghosts=(), vmarks=()):
+    """ghosts: (css class, [y or None]) from the last run, shown only with "Compare with last run". vmarks: (x, label) faint lines."""
     """series: (name, css class, [y or None], overlay key or None). One y axis; None = gap (small count hidden).
     marks: (x, y, label, overlay key) drawn as diamonds. Overlay layers start hidden and are switched by buttons."""
     W, H, L, R, T, B = 760, 330, 48, 16, 14, 42
@@ -380,6 +452,14 @@ def lines(xs, series, ymax, ylab, xlab, shades=(), xfmt=str, marks=()):
         if i % step == 0:
             out.append('<text x="%.1f" y="%d" class="axis" text-anchor="middle">%s</text>' % (sx(i), H - B + 16, escape(xfmt(x))))
     out.append('<text x="%d" y="%d" class="axis" text-anchor="middle">%s</text>' % ((W + L) // 2, H - 4, escape(xlab)))
+    for x, lab in vmarks:
+        if x in xs:
+            out.append('<g><title>%s</title><line x1="%.1f" x2="%.1f" y1="%d" y2="%d" class="vmark"/><text x="%.1f" y="%d" class="axis vlab">%s</text></g>' % (
+                escape(lab), sx(xs.index(x)), sx(xs.index(x)), T, H - B, sx(xs.index(x)) + 3, H - B - 4, escape(lab)))
+    for cls, ys in ghosts:
+        pts = [(i, v) for i, v in enumerate(ys) if v is not None]
+        if len(pts) > 1:
+            out.append('<polyline points="%s" class="line ghostl %s"/>' % (" ".join("%.1f,%.1f" % (sx(i), sy(v)) for i, v in pts), cls))
     for name, cls, ys, ov in series:
         g = ['<g class="%s"%s>' % ("ov" if ov else "", ' data-ov="%s"' % ov if ov else "")]
         seg = []
@@ -428,22 +508,34 @@ TABS = [("overview", "Overview"), ("coverage", "Coverage"), ("time", "Over time"
 VIEWS = []  # dicts: id, tab, label, title, sub, defn, chart, table, about, overlays [(key, label)]
 
 
-def view(tab, vid, label, title, sub, chart, table=None, about="", defn=False, overlays=()):
-    VIEWS.append(dict(id=vid, tab=tab, label=label, title=title, sub=sub, chart=chart, table=table, about=about, defn=defn, overlays=list(overlays)))
+def view(tab, vid, label, title, sub, chart, table=None, about="", defn=False, overlays=(), controls=()):
+    """chart: html, or {variant key: html} chosen by controls [(name, label, [(value, label)])]; key = values joined by "|".
+    overlays: (key, button label, one-line note shown while on). One overlay at a time."""
+    VIEWS.append(dict(id=vid, tab=tab, label=label, title=title, sub=sub, chart=chart, table=table, about=about, defn=defn,
+                      overlays=list(overlays), controls=list(controls)))
+
+
+HOLIDAYS = [(date(2026, 3, 29), "clocks forward"), (date(2026, 4, 5), "Easter"), (date(2026, 8, 15), "mid-August"),
+            (date(2026, 10, 25), "clocks back"), (date(2026, 12, 25), "Christmas"), (date(2027, 1, 6), "Reyes"),
+            (date(2027, 3, 28), "clocks forward")]
 
 
 # overview
 view("overview", "ready", "Ready for analysis", "Ready for analysis",
-     "Bars as %% of enrolled. Ready = first survey plus %d+ valid nights within %d days of its date." % (READY_NIGHTS, READY_DAYS),
-     hbars(funnel, funnel[0][1] or 1, "of enrolled"), tbl(["Step", "Participants"], [(s, show(k)) for s, k in funnel]),
+     "Bars as %% of enrolled. Ready = survey plus %d+ valid nights within %d days of its date. Choose the survey window and the night rule." % (READY_NIGHTS, READY_DAYS),
+     {"%s|%d" % k: hbars(f, f[0][1] or 1, "of enrolled") for k, f in FUNNELS.items()} if FUNNELS else hbars(funnel, funnel[0][1] or 1, "of enrolled"),
+     tbl(["Step", "Participants"], [(s, show(k)) for s, k in funnel]),
      "Each bar is a step towards analysis. 'First survey (linked)' counts first-survey rows that match an open Garmin folder: "
      "people in locked folders drop out here, not because they skipped the survey. The last bar is the number that can enter a "
-     "first-trimester sleep analysis today.", defn=True)
+     "first-trimester sleep analysis today. The night rule shows how much the result depends on the valid-night definition.", defn=True,
+     controls=[("win", "Survey", [("first", "first (9-15 wk)"), ("second", "second (24-30 wk)")]),
+               ("rule", "Night rule", [(str(int(VALID_NIGHT_H)), "%d+ h (current)" % VALID_NIGHT_H)] + [(str(r_), "%d+ h" % r_) for r_ in (3, 4, 5) if r_ != int(VALID_NIGHT_H)])])
 order = ["0-2 days", "3-7 days", "8-14 days", "over 14 days"]
 n_since = sum(since.values())
 view("overview", "since", "Still sending data", "Days since last Garmin data",
      "Out of %s participants with daily data." % show(n_since),
-     hbars([(o, since[o]) for o in order], n_since, "of participants with data"),
+     hbars([(o, since[o]) for o in order], n_since, "of participants with data",
+           prev={o: 100 * (prev["since"].get(o, 0)) / max(1, sum(prev["since"].values())) for o in order} if prev and prev.get("since") else None),
      tbl(["Days since last data", "Participants"], [(o, show(since[o])) for o in order]),
      "Files reach the TRE about 36 hours after recording, so 0-2 days is normal. Over 14 days usually means the watch is "
      "no longer worn or synced: worth raising with the study team (who they are stays in the TRE).")
@@ -467,14 +559,14 @@ view("coverage", "access", "Access", "Access to Garmin folders", "%s participant
 api_rows = sorted(api_cov.items(), key=lambda kv: -kv[1])
 view("coverage", "api", "Health API", "Health API: participants with any data, by data type",
      "Out of %s open folders. Any data counts one day the same as every day." % show(n_open),
-     hbars(api_rows, n_open), tbl(["Data type (folder)", "Participants", "% of open"], [(t_, show(k), pct_txt(k, n_open)) for t_, k in api_rows]),
+     hbars(api_rows, n_open, prev={k: 100 * v / max(1, last.get("open", 1)) for k, v in prev["api"].items()} if prev and prev.get("api") else None), tbl(["Data type (folder)", "Participants", "% of open"], [(t_, show(k), pct_txt(k, n_open)) for t_, k in api_rows]),
      "Each bar is one folder under api/. These are summaries Garmin has already processed (daily totals, sleep stages, SpO2 "
      "spot values), not raw signals. userpermissionchange is an admin record, not health data.")
 if SDK:
     sdk_rows = sorted(((s, sdk_cov[s]) for s in SIGNALS), key=lambda kv: -kv[1])
     view("coverage", "sdk", "SDK", "SDK: participants with any files, by signal",
          "Out of %s open folders, from file names only." % show(n_open),
-         hbars(sdk_rows, n_open), tbl(["Signal", "Participants", "% of open"], [(s, show(k), pct_txt(k, n_open)) for s, k in sdk_rows]),
+         hbars(sdk_rows, n_open, prev={k: 100 * v / max(1, last.get("open", 1)) for k, v in prev["sdk"].items()} if prev and prev.get("sdk") else None), tbl(["Signal", "Participants", "% of open"], [(s, show(k), pct_txt(k, n_open)) for s, k in sdk_rows]),
          "Raw watch signals. Counted from file names, so a person with one file counts. The file name does not give the day, "
          "so daily SDK coverage would need every file opened (about 10-13 hours); left out for now. Gyroscope seems to run "
          "only in the first weeks after set-up.")
@@ -483,41 +575,77 @@ if SDK:
 wks = sorted(ga)
 if wks:
     wks = list(range(wks[0], wks[-1] + 1))
-    ok_w = lambda w: w in ga and len(ga[w]["people"]) >= MIN_N and ga[w]["poss"]
-    val = lambda w, key: (100 * ga[w][key] / ga[w]["poss"]) if ok_w(w) else None
-    anyp = lambda w: (100 * len(ga[w]["anyp"]) / len(ga[w]["people"])) if ok_w(w) and len(ga[w]["anyp"]) >= MIN_N else None
+
+    def wv(st, key, w, base="poss"):
+        """% for week w, or None when fewer than 5 people (or 5 events) are behind it."""
+        s = st.get(w)
+        if not s or len(s["people"]) < MIN_N or not s[base]:
+            return None
+        num = len(s[key]) if isinstance(s[key], set) else s[key]
+        den = len(s[base]) if isinstance(s[base], set) else s[base]
+        return 100 * num / den if num >= MIN_N else None
+
     marks = []
     for key, a, b, done, due in completion:
-        if due >= MIN_N and done >= MIN_N:
-            marks.append((min(b, wks[-1]) if a <= wks[-1] else None, 100 * done / due, "%s survey: %.0f%%" % (key, 100 * done / due), "survey"))
-    marks = [m for m in marks if m[0] is not None]
+        if due >= MIN_N and done >= MIN_N and a <= wks[-1]:
+            marks.append((min(b, wks[-1]), 100 * done / due, "%s survey: %.0f%%" % (key, 100 * done / due), "survey"))
+    g_prev = [("s1", [prev["ga"].get(str(w), [None, None])[0] for w in wks]), ("s2", [prev["ga"].get(str(w), [None, None])[1] for w in wks])] if prev and prev.get("ga") else ()
+    base = legend([("Valid days", "s1", None), ("Valid nights", "s2", None), ("Still sending any data", "s3", "send"),
+                   ("Survey completed (of due)", "s5", "survey"), ("Valid nights with 7+ h asleep", "s3", "n7")]) + \
+        lines(wks, [("Valid days", "s1", [wv(ga, "vday", w) for w in wks], None), ("Valid nights", "s2", [wv(ga, "vnight", w) for w in wks], None),
+                    ("Still sending any data", "s3", [wv(ga, "anyp", w, "people") for w in wks], "send"),
+                    ("Valid nights with 7+ h asleep", "s3", [wv(ga, "n7", w, "vnight") for w in wks], "n7")],
+              100, "%", "week of pregnancy", [(a, b, l) for a, b, l in WINDOWS], marks=marks, ghosts=g_prev)
+    variants = {"none": base}
+    for split, groups_ in SPLITS.items():
+        if len(groups_) >= 2:
+            cls = ["s1", "s2", "s3"]
+            variants[split] = legend([("Valid nights, " + g, cls[i], None) for i, (g, _) in enumerate(groups_)]) + \
+                lines(wks, [("Valid nights, " + g, cls[i], [wv(st, "vnight", w) for w in wks], None) for i, (g, st) in enumerate(groups_)],
+                      100, "%", "week of pregnancy", [(a, b, l) for a, b, l in WINDOWS])
+    ctrl = [("split", "Split by", [("none", "none")] + [(k, {"season": "start season", "model": "watch model"}[k]) for k in ("season", "model") if k in variants])]
     view("time", "ga", "By pregnancy week", "Valid days and nights by week of pregnancy",
          "% of possible days that were valid, among participants who had started wearing the watch and reached that week. "
          "Weeks with fewer than 5 people left out. Survey windows shaded.",
-         legend([("Valid days", "s1", None), ("Valid nights", "s2", None), ("Still sending any data", "s3", "send"), ("Survey completed (of due)", "s5", "survey")]) +
-         lines(wks, [("Valid days", "s1", [val(w, "vday") for w in wks], None), ("Valid nights", "s2", [val(w, "vnight") for w in wks], None),
-                     ("Still sending any data", "s3", [anyp(w) for w in wks], "send")],
-               100, "%", "week of pregnancy", [(a, b, l) for a, b, l in WINDOWS], marks=marks),
-         tbl(["Week", "People", "Valid days %", "Valid nights %", "Sending any data %"],
-             [(w, show(len(ga[w]["people"])) if w in ga else "0", "%.0f" % val(w, "vday") if val(w, "vday") is not None else "-",
-               "%.0f" % val(w, "vnight") if val(w, "vnight") is not None else "-", "%.0f" % anyp(w) if anyp(w) is not None else "-") for w in wks]),
-         "Gestational age from %s. 'Still sending any data' = share of people who reached that week with any Garmin day or night in it: "
-         "the gap above the valid lines is wear that was too short, the drop of the line itself is drop-out. Survey completion = "
-         "completed / due, where due = reached the window start by the read date (open folders with a gestational age only)." % (anchor_note or "-"),
-         defn=True, overlays=[("send", "Drop-out"), ("survey", "Survey completion")])
+         variants if len(variants) > 1 else base,
+         tbl(["Week", "People", "Valid days %", "Valid nights %", "Sending any data %", "7+ h of valid nights %"],
+             [(w, show(len(ga[w]["people"])) if w in ga else "0",
+               *["%.0f" % v if v is not None else "-" for v in (wv(ga, "vday", w), wv(ga, "vnight", w), wv(ga, "anyp", w, "people"), wv(ga, "n7", w, "vnight"))]) for w in wks]),
+         "Gestational age from %s. Overlays and the split work one at a time; overlays show with Split by = none. "
+         "Survey completion = completed / due, where due = reached the window start by the read date (open folders with a gestational age only)." % (anchor_note or "-"),
+         defn=True, overlays=[("send", "Drop-out", "Dashed: % of people who reached the week with any Garmin data. The gap above the valid lines is wear too short to count; a fall in the dashed line is drop-out."),
+                              ("survey", "Survey completion", "Diamonds: share of people due for each survey window who completed it."),
+                              ("n7", "Sleep 7+ h", "Dashed: % of valid nights with at least 7 h asleep (recommended adult sleep).")],
+         controls=ctrl if len(variants) > 1 else ())
+    sp = [wv(ga, "spo2", w, "vnight") for w in wks]
+    if any(v is not None for v in sp):
+        view("time", "spo2", "SpO2 nights", "Valid nights with usable overnight SpO2, by week of pregnancy",
+             "%% of valid nights with enough SpO2 readings (%d+ readings covering %d+ h of the night). Weeks with fewer than 5 people left out." % (sc.MIN_SPO2_READINGS, sc.MIN_SPO2_H),
+             legend([("Usable SpO2, % of valid nights", "s1", None)]) + lines(wks, [("Usable SpO2", "s1", sp, None)], 100, "%", "week of pregnancy", [(a, b, l) for a, b, l in WINDOWS]),
+             tbl(["Week", "Usable SpO2 % of valid nights"], [(w, "%.0f" % v if v is not None else "-") for w, v in zip(wks, sp)]),
+             "From the Garmin Health API sleep records (SpO2 values during sleep), not the raw SDK. SpO2 depends on the watch setting "
+             "for overnight pulse oximetry, so a low share can mean the setting was off rather than poor wear.", defn=True)
 if cal_weeks:
     xs = [c[0] for c in cal_weeks]
     ymax = max(c[1] for c in cal_weeks) or 1
     hide = lambda v: None if small(v) else v
+    vm = [(monday(d0), lab) for d0, lab in HOLIDAYS]
     view("time", "active", "By calendar week", "Started vs active, by calendar week",
-         "Started = first Garmin day by that week. Active = at least one valid day that week. Counts under 5 and the current week left out.",
-         legend([("Started (cumulative)", "s1", None), ("Active (valid day)", "s2", None), ("Active (valid night)", "s3", "nights")]) +
+         "Started = first Garmin day by that week. Active = at least one valid day that week. Counts under 5 and the current week left out. Faint lines: holidays and clock changes.",
+         legend([("Started (cumulative)", "s1", None), ("Active (valid day)", "s2", None), ("Active (valid night)", "s3", "nights"),
+                 ("New enrolments", "s5", "enrol"), ("Surveys completed", "s5", "surv")]) +
          lines(xs, [("Started (cumulative)", "s1", [hide(c[1]) for c in cal_weeks], None), ("Active (valid day)", "s2", [hide(c[2]) for c in cal_weeks], None),
-                    ("Active (valid night)", "s3", [hide(c[3]) for c in cal_weeks], "nights")],
-               ymax, "", "week starting", xfmt=lambda d0: d0.strftime("%d %b")),
-         tbl(["Week starting", "Started", "Active (day)", "Active (night)"], [(c[0], show(c[1]), show(c[2]), show(c[3])) for c in cal_weeks]),
-         "The gap between started and active is people who have stopped wearing the watch, or wear it too little for a valid day. "
-         "The night overlay shows how many of them also give usable sleep.", defn=True, overlays=[("nights", "Valid nights")])
+                    ("Active (valid night)", "s3", [hide(c[3]) for c in cal_weeks], "nights"),
+                    ("New enrolments", "s5", [hide(c[4]) for c in cal_weeks], "enrol"),
+                    ("Surveys completed", "s5", [hide(c[5]) for c in cal_weeks], "surv")],
+               ymax, "", "week starting", xfmt=lambda d0: d0.strftime("%d %b"), vmarks=vm),
+         tbl(["Week starting", "Started", "Active (day)", "Active (night)", "New enrolments", "Surveys completed"],
+             [(c[0], *[show(v) for v in c[1:]]) for c in cal_weeks]),
+         "The gap between started and active is people who stopped wearing the watch or wear it too little for a valid day. "
+         "Overlays show whether enrolment waves or survey reminders line up with changes in activity.", defn=True,
+         overlays=[("nights", "Valid nights", "Dashed: people with at least one valid night that week."),
+                   ("enrol", "New enrolments", "Dashed: people enrolled that week (study records)."),
+                   ("surv", "Surveys completed", "Dashed: participant surveys completed that week (all time points).")])
 
 # surveys
 sv = sorted(survey, key=lambda x_: (x_[2], x_[0]))
@@ -570,16 +698,23 @@ strip = "".join('<a class="stat" href="#%s"><b>%s</b> %s%s</a>' % (v_, escape(va
                 for lab, val_, d, v_ in stats)
 views_html = []
 for v in VIEWS:
-    dig = "".join('<button class="ovb" data-ov="%s" aria-pressed="false">%s</button>' % (k, escape(lab)) for k, lab in v["overlays"])
+    dig = "".join('<label class="ctl">%s <select data-ctl="%s">%s</select></label>' % (escape(lab), n_, "".join(
+        '<option value="%s">%s</option>' % (escape(val_), escape(ol)) for val_, ol in opts)) for n_, lab, opts in v["controls"])
+    dig += "".join('<button class="ovb" data-ov="%s" data-note="%s" aria-pressed="false">%s</button>' % (k, escape(note), escape(lab)) for k, lab, note in v["overlays"])
     if v["table"]:
         dig += '<button class="tb" aria-pressed="false">Table</button>'
     if v["about"]:
         dig += '<button class="ab" aria-pressed="false">About this chart</button>'
+    if isinstance(v["chart"], dict):
+        default = "|".join(opts[0][0] for _, _, opts in v["controls"])
+        chart = "".join('<div class="variant" data-key="%s"%s>%s</div>' % (escape(k), "" if k == default else " hidden", h_) for k, h_ in v["chart"].items())
+    else:
+        chart = v["chart"]
     views_html.append(
-        '<article class="view" id="v-%s" data-tab="%s" hidden><div class="vhead"><h2>%s</h2><p class="sub">%s</p>%s<div class="dig">%s</div></div>'
+        '<article class="view" id="v-%s" data-tab="%s" hidden><div class="vhead"><h2>%s</h2><p class="sub">%s</p>%s<div class="dig">%s</div><p class="ovnote"></p></div>'
         '<div class="stage"><div class="chart">%s</div><div class="tablev">%s</div><aside class="about"><b>About this chart</b><p>%s</p></aside></div></article>' % (
             v["id"], v["tab"], escape(v["title"]), escape(v["sub"]), '<p class="defn">%s</p>' % escape(VD) if v["defn"] else "", dig,
-            v["chart"], v["table"] or "", escape(v["about"])))
+            chart, v["table"] or "", escape(v["about"])))
 subtabs = "".join('<a class="subtab" data-tab="%s" href="#%s">%s</a>' % (v["tab"], v["id"], escape(v["label"])) for v in VIEWS)
 nav = "".join('<a class="tab" data-tab="%s" href="#%s">%s</a>' % (k, first_view.get(k, ""), escape(n)) for k, n in TABS if k in first_view)
 
@@ -616,12 +751,18 @@ nav{display:flex;flex-direction:column;gap:2px;padding:12px 8px;border-right:1px
 .line{fill:none;stroke-width:2}.line.dash{stroke-dasharray:5 4}.line.s1{stroke:var(--s1)}.line.s2{stroke:var(--s2)}.line.s3{stroke:var(--s3)}
 .dot.s1{fill:var(--s1)}.dot.s2{fill:var(--s2)}.dot.s3{fill:var(--s3)}
 .ov{display:none}.ov.on{display:inline}g.ov.on{display:inline}
+.ghost,.ghostl{display:none}body.compare .ghost{display:inline}body.compare .ghostl{display:inline}.ghostr{fill:none;stroke:var(--muted);stroke-dasharray:3 3}
+.ghostl{stroke-width:1.5;stroke-dasharray:2 4;opacity:.55}.vmark{stroke:var(--muted);stroke-dasharray:2 3;opacity:.6}.vlab{font-size:10px}
+.ovnote{margin:6px 0 0;font-size:12px;color:var(--ink2);min-height:0}.ovnote:empty{display:none}
+.ctl{font-size:12px;color:var(--ink2)}.ctl select{font:inherit;font-size:12px;padding:3px 6px;border-radius:6px;border:1px solid var(--grid);background:var(--panel);color:var(--ink)}
+.variant[hidden]{display:none}.variant{display:flex;flex-direction:column;flex:1;min-height:0}.variant svg{flex:1;min-height:0;width:100%%;height:100%%}
+button.stat{font:inherit;background:none;cursor:pointer}button.stat[aria-pressed="true"]{border-color:var(--ink2);color:var(--ink);background:var(--shade)}.muted{color:var(--muted)}
 .legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--ink2);margin:0 0 4px}.key i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:middle}
 .key i.s1{background:var(--s1)}.key i.s2{background:var(--s2)}.key i.s3{background:var(--s3)}.key i.s5{background:var(--s5)}.key i.s4{background:var(--s4)}
 table{border-collapse:collapse}td,th{padding:4px 14px 4px 0;text-align:left;border-bottom:1px solid var(--grid)}ul{margin:0;padding-left:18px}li{margin:4px 0}
 @media (max-width:820px){body{overflow:auto;display:block}.frame{grid-template-columns:1fr}nav{flex-direction:row;flex-wrap:wrap;border-right:0}.next{display:none}.stage{min-height:60vh}}
 </style></head><body>
-<header><h1>GLUCO-CGM (Spain)</h1><span class="meta">data read %s%s &middot; aggregates only &middot; keys: &larr; &rarr;</span><div class="strip">%s</div></header>
+<header><h1>GLUCO-CGM (Spain)</h1><span class="meta">data read %s%s &middot; aggregates only &middot; keys: &larr; &rarr;</span><div class="strip">%s%s</div></header>
 <div class="frame"><nav>%s</nav>
 <div class="centre"><div class="subtabs">%s</div><div class="views">%s</div>
 <div class="pager"><a id="prev" href="#">&larr; previous</a><span id="pos"></span><a id="nxt" href="#">next &rarr;</a></div></div>
@@ -638,22 +779,36 @@ function show(){const v=cur(),i=V.indexOf(v);
  document.getElementById('nxt').href='#'+n.id;document.getElementById('nxt').textContent=n.label+' \\u2192';
  document.getElementById('bignext').href='#'+n.id;document.getElementById('pos').textContent=(i+1)+' of '+V.length;}
 document.querySelectorAll('.view').forEach(view=>{
- view.querySelectorAll('.ovb').forEach(b=>b.onclick=()=>{const on=b.getAttribute('aria-pressed')!=='true';b.setAttribute('aria-pressed',on);
-  view.querySelectorAll('[data-ov="'+b.dataset.ov+'"]').forEach(e=>{if(e!==b)e.classList.toggle('on',on);});});
+ const note=view.querySelector('.ovnote');
+ view.querySelectorAll('.ovb').forEach(b=>b.onclick=()=>{const on=b.getAttribute('aria-pressed')!=='true';
+  view.querySelectorAll('.ovb').forEach(o=>{o.setAttribute('aria-pressed','false');view.querySelectorAll('.ov[data-ov="'+o.dataset.ov+'"]').forEach(e=>e.classList.remove('on'));});
+  if(on){b.setAttribute('aria-pressed','true');view.querySelectorAll('.ov[data-ov="'+b.dataset.ov+'"]').forEach(e=>e.classList.add('on'));}
+  note.textContent=on?b.dataset.note:'';});
+ const sels=[...view.querySelectorAll('select[data-ctl]')];
+ sels.forEach(s=>s.onchange=()=>{const k=sels.map(x=>x.value).join('|');
+  view.querySelectorAll('.variant').forEach(d=>d.hidden=d.dataset.key!==k);});
  const tb=view.querySelector('.tb');if(tb)tb.onclick=()=>{const on=!view.classList.contains('show-table');view.classList.toggle('show-table',on);tb.setAttribute('aria-pressed',on);};
  const ab=view.querySelector('.ab');if(ab)ab.onclick=()=>{const on=!view.classList.contains('show-about');view.classList.toggle('show-about',on);ab.setAttribute('aria-pressed',on);};});
 document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return;const i=V.indexOf(cur());
  if(e.key==='ArrowRight')location.hash=V[(i+1)%%V.length].id;if(e.key==='ArrowLeft')location.hash=V[(i-1+V.length)%%V.length].id;});
+const cmp=document.getElementById('cmp');if(cmp)cmp.onclick=()=>{const on=!document.body.classList.contains('compare');
+ document.body.classList.toggle('compare',on);cmp.setAttribute('aria-pressed',on);};
 window.addEventListener('hashchange',show);show();
 </script></body></html>""" % (
-    TODAY, " (rebuilt from cache)" if USE_CACHE and os.path.exists(CACHE) else "", strip, nav, subtabs, "".join(views_html),
+    TODAY, " (rebuilt from cache)" if USE_CACHE and os.path.exists(CACHE) else "", strip,
+    '<button id="cmp" class="stat" aria-pressed="false" title="Faint copy of each chart from the run of %s">Compare with last run</button>' % last["date"] if prev else
+    '<span class="stat muted" title="Needs a previous full run">Compare: from next full run</span>',
+    nav, subtabs, "".join(views_html),
     json.dumps([{"id": v["id"], "tab": v["tab"], "label": v["label"]} for v in VIEWS]))
 
 for name in ("dashboard_%s.html" % TODAY, "latest.html"):
     with open(os.path.join(OUT, name), "w") as f:
         f.write(page)
-if not USE_CACHE:  # only a full read moves the baseline
+if not USE_CACHE:  # only a full read moves the baseline; a dated copy builds the run history
     with open(last_path, "w") as f:
+        json.dump(totals, f, indent=1)
+    os.makedirs(os.path.join(OUT, "history"), exist_ok=True)
+    with open(os.path.join(OUT, "history", "%s.json" % datetime.now().strftime("%Y-%m-%d_%H%M")), "w") as f:
         json.dump(totals, f, indent=1)
 print("open %s of %s folders | any data %s | ready %s | latest day %s" % (show(n_open), show(len(folders)), show(len(any_data)), show(ready), latest))
 print("saved %s (%.0f s)" % (os.path.join(OUT, "latest.html"), time.time() - t_start))
