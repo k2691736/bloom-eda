@@ -261,7 +261,7 @@ for r in opened.values():
 cal_weeks = []
 if weeks_all:
     w, cum = min(weeks_all), 0
-    while w <= monday(TODAY):
+    while w < monday(TODAY - timedelta(days=2)):  # current week and upload delay left out
         cum += started[w]
         cal_weeks.append((w, cum, active[w]))
         w += timedelta(days=7)
@@ -279,7 +279,7 @@ for dn in subdirs(sc.ROOT):
     root_dirs.append(dn)
     if not os.access(os.path.join(sc.ROOT, dn), os.R_OK | os.X_OK):
         root_locked.append(dn)
-cgm_hits = [dn for dn in root_dirs if re.search(r"cgm|glucose|libre|dexcom", dn, re.I) and dn != os.path.basename(sc.ROOT)]
+cgm_hits = [dn for dn in root_dirs if re.search(r"cgm|glucose|libre|dexcom", dn, re.I) and not re.search(r"byod", dn, re.I)]
 totals = {"date": str(TODAY), "folders": len(folders), "open": n_open, "any_data": len(any_data), "ready": ready,
           "locked_top": len(root_locked), "cgm_folders": len(cgm_hits),
           "surveys": {"%s %s" % (g, l): n for g, l, _, n in survey}}
@@ -379,6 +379,7 @@ S.append('<section><div class="tiles">%s</div></section>' % "".join([
 
 # access
 segs = ["Open: API and SDK", "Open: API only", "Open: SDK only", "Open: neither", "Locked"]
+SEG_CLS = {"Open: API and SDK": "s1", "Open: API only": "s2", "Open: SDK only": "s3", "Open: neither": "s5", "Locked": "s4"}
 W = 640
 x, bar = 0, ['<svg viewBox="0 0 %d 34" role="img" class="chart">' % W]
 for s in segs:
@@ -386,13 +387,13 @@ for s in segs:
     if not k:
         continue
     w = W * k / len(folders)
-    cls = "s4" if s == "Locked" else ("s1" if s == "Open: API and SDK" else "s2")
+    cls = SEG_CLS[s]
     bar.append('<g><title>%s: %s</title><rect x="%.1f" y="2" width="%.1f" height="22" class="%s"/></g>' % (escape(s), show(k), x + 1, max(1, w - 2), cls))
     x += w
 bar.append("</svg>")
 S.append('<section><h2>Access to Garmin folders</h2><p class="sub">%s participant folders. Hover for counts.</p>%s<div class="legend">%s</div>%s</section>' % (
     show(len(folders)), "".join(bar),
-    "".join('<span class="key"><i class="%s"></i>%s: %s</span>' % ("s4" if s == "Locked" else ("s1" if s == "Open: API and SDK" else "s2"), s, show(access[s])) for s in segs if access[s]),
+    "".join('<span class="key"><i class="%s"></i>%s: %s</span>' % (SEG_CLS[s], s, show(access[s])) for s in segs if access[s]),
     table(["Folders", "Count"], [(s, show(access[s])) for s in segs if access[s]])))
 
 # coverage by type
@@ -422,7 +423,7 @@ if cal_weeks:
     xs = [w for w, _, _ in cal_weeks]
     ymax = max(c for _, c, _ in cal_weeks) or 1
     hide = lambda v: None if small(v) else v
-    S.append('<section><h2>Started vs active, by calendar week</h2><p class="sub">Started = first Garmin day by that week. Active = at least one valid day that week. The gap is drop-out or non-wear. Counts under 5 left out.</p>%s%s</section>' % (
+    S.append('<section><h2>Started vs active, by calendar week</h2><p class="sub">Started = first Garmin day by that week. Active = at least one valid day that week. The gap is drop-out or non-wear. Counts under 5 and the current, incomplete week left out.</p>%s%s</section>' % (
         lines(xs, [("Started (cumulative)", "s1", [hide(c) for _, c, _ in cal_weeks]), ("Active", "s2", [hide(a) for _, _, a in cal_weeks])],
               ymax, "", "week starting", xfmt=lambda d0: d0.strftime("%d %b")),
         table(["Week starting", "Started", "Active"], [(w, show(c), show(a)) for w, c, a in cal_weeks])))
@@ -477,17 +478,17 @@ S.append('<section><h2>Definitions used</h2><ul>%s</ul></section>' % "".join("<l
 
 page = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Spain dashboard</title><style>
-:root{--surface:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--muted:#8a8984;--grid:#e6e5e1;--s1:#2a78d6;--s2:#eb6834;--s4:#c9c8c3;--shade:#f1f0ec}
-@media (prefers-color-scheme:dark){:root{--surface:#1a1a19;--ink:#fff;--ink2:#c3c2b7;--muted:#9b9a93;--grid:#33332f;--s1:#3987e5;--s2:#d95926;--s4:#55544f;--shade:#262624}}
+:root{--surface:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--muted:#8a8984;--grid:#e6e5e1;--s1:#2a78d6;--s2:#eb6834;--s3:#1baf7a;--s5:#8a8984;--s4:#c9c8c3;--shade:#f1f0ec}
+@media (prefers-color-scheme:dark){:root{--surface:#1a1a19;--ink:#fff;--ink2:#c3c2b7;--muted:#9b9a93;--grid:#33332f;--s1:#3987e5;--s2:#d95926;--s3:#199e70;--s5:#9b9a93;--s4:#55544f;--shade:#262624}}
 body{margin:0;background:var(--surface);color:var(--ink);font:14px/1.45 Arial,"Liberation Sans",Helvetica,sans-serif}
 main{max-width:760px;margin:0 auto;padding:16px}h1{font-size:22px;margin:8px 0 2px}h2{font-size:16px;margin:0 0 2px}
 section{padding:16px 0;border-top:1px solid var(--grid)}.sub{color:var(--ink2);margin:0 0 8px}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px}.tv{font-size:24px;font-weight:bold}.tl{color:var(--ink2)}.tn{color:var(--muted);font-size:12px}
 .chart{width:100%%;height:auto;display:block}.grid{stroke:var(--grid)}.axis{fill:var(--muted);font-size:11px}.lab{fill:var(--ink2);font-size:12px}.val{fill:var(--ink);font-size:12px}
-.s1{fill:var(--s1)}.s2{fill:var(--s2)}.s4{fill:var(--s4)}.shade{fill:var(--shade)}.hit{fill:transparent}
+.s1{fill:var(--s1)}.s2{fill:var(--s2)}.s3{fill:var(--s3)}.s5{fill:var(--s5)}.s4{fill:var(--s4)}.shade{fill:var(--shade)}.hit{fill:transparent}
 .line{fill:none;stroke-width:2}.line.s1{stroke:var(--s1)}.line.s2{stroke:var(--s2)}.dot.s1{fill:var(--s1)}.dot.s2{fill:var(--s2)}
 .legend{display:flex;gap:16px;flex-wrap:wrap;color:var(--ink2);margin:6px 0}.key i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:middle}
-.key i.s1{background:var(--s1)}.key i.s2{background:var(--s2)}.key i.s4{background:var(--s4)}
+.key i.s1{background:var(--s1)}.key i.s2{background:var(--s2)}.key i.s3{background:var(--s3)}.key i.s5{background:var(--s5)}.key i.s4{background:var(--s4)}
 table{border-collapse:collapse;margin:6px 0}td,th{padding:3px 10px 3px 0;text-align:left;border-bottom:1px solid var(--grid)}summary{color:var(--ink2);cursor:pointer}
 </style></head><body><main><h1>GLUCO-CGM (Spain) data dashboard</h1><p class="sub">Run %s from %s. Aggregates only. Built in %.0f s.</p>%s</main></body></html>""" % (
     TODAY, escape(sc.ROOT), time.time() - t_start, "".join(S))
