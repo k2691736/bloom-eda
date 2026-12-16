@@ -285,7 +285,8 @@ class Page:
         """groups: [(value, label)] for the page-wide Group by menu (first = "all"); options: extra page-wide buttons.
         Both sit in a quiet "Options" menu at the end of the top strip. Each chart shows at most its main overlay and
         Table; menus, other overlays and About sit under "More". A status line says what is switched on."""
-        V = self.views
+        order = {k: i for i, (k, _) in enumerate(self.tabs)}
+        V = sorted(self.views, key=lambda v: order.get(v["tab"], len(order)))  # pager follows the tab order
         first_view = {}
         for v in V:
             first_view.setdefault(v["tab"], v["id"])

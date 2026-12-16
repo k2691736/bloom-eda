@@ -143,6 +143,46 @@ def one(p):
     return p, r
 
 
+MEASURES = [  # key, label, pattern on column name or dictionary label, valid range, bands (upper bound, label)
+    ("phq8", "PHQ-8 (depression)", r"phq.?8", (0, 24), [(4, "minimal 0-4"), (9, "mild 5-9"), (14, "moderate 10-14"), (19, "moderately severe 15-19"), (24, "severe 20-24")]),
+    ("gad7", "GAD-7 (anxiety)", r"gad.?7", (0, 21), [(4, "minimal 0-4"), (9, "mild 5-9"), (14, "moderate 10-14"), (21, "severe 15-21")]),
+    ("sleepq", "Sleep quality (self-reported)", r"sleep.?qual|quality.{0,12}sleep|calidad.{0,8}sue", (0, 10), None),
+    ("sleeph", "Usual hours of sleep (self-reported)", r"hours.{0,20}sleep|sleep.{0,10}hours|horas.{0,12}(dorm|sue)", (2, 14), None),
+]
+
+
+def survey_dictionary():
+    """Variable name -> (label, choices) from every *dictionary*.csv in Survey/_csv."""
+    out = {}
+    for f in sorted(glob.glob(os.path.join(sc.CSV_DIR, "*dictionary*.csv"))):
+        try:
+            drows = read_csv(f)
+        except (OSError, PermissionError):
+            continue
+        cols = list(drows[0]) if drows else []
+        pick = lambda pat, bad="^$": next((c for c in cols if re.search(pat, c, re.I) and not re.search(bad, c, re.I)), None)
+        name, label, choices = pick(r"variable|field.?name") or (cols[0] if cols else None), pick(r"label|question|text", r"name"), pick(r"choice|option|answer")
+        for r in drows:
+            v = (r.get(name) or "").strip()
+            if v and v not in out:
+                out[v] = (" ".join(str(r.get(label) or "").split()), str(r.get(choices) or "") if choices else "")
+    return out
+
+
+def find_measures(rows, dic):
+    """{measure key: column} for one survey table. Scores prefer columns named like score/total; values must be in range."""
+    found = {}
+    for key, _, pat, (lo, hi), _ in MEASURES:
+        cands = [c for c in rows[0] if re.search(pat, c, re.I) or re.search(pat, dic.get(c, ("", ""))[0], re.I)]
+        cands.sort(key=lambda c: (not re.search(r"score|total|sum|puntu", c + dic.get(c, ("", ""))[0], re.I), len(c)))
+        for c in cands:
+            vals = [sc.num(r.get(c)) for r in rows if not missing(r.get(c))]
+            if vals and sum(v is not None and lo <= v <= hi for v in vals) >= .9 * len(vals) and len(set(vals)) > 1:
+                found[key] = c
+                break
+    return found
+
+
 CACHE = os.path.join(OUT, ".cache.pkl")
 last_path = os.path.join(OUT, "last_run.json")
 BASE = sc.garmin_dir()
@@ -181,6 +221,8 @@ def read_all():
     survey = []  # (group, label, order, rows)
     survey_dates = {}  # participant survey label -> {linked open folder: completion date} (participant-level, cache only)
     survey_week = collections.Counter()  # participant survey rows per calendar week (aggregate)
+    survey_scores, measure_cols = {}, {}  # window label -> {measure: [values]} (no IDs); window label -> {measure: column}
+    dic = survey_dictionary()
     for f in sorted(glob.glob(os.path.join(sc.CSV_DIR, "*.csv"))):
         b = os.path.basename(f)
         grp = "Partners" if re.search(r"partner|supporter", b, re.I) else ("Participants" if re.search(r"pregnant|participant", b, re.I) else None)
@@ -206,6 +248,10 @@ def read_all():
                 if d0:
                     survey_week[monday(d0)] += 1
             survey_dates[label] = {p: (day(row.get(dc_)) if dc_ else None) for p, row in sc.link(rows, ids).items()}
+            cols = find_measures(rows, dic)
+            measure_cols[label] = cols
+            survey_scores[label] = {k: [sc.num(r.get(c)) for r in rows if sc.num(r.get(c)) is not None] for k, c in cols.items()}
+            survey_scores[label]["_choices"] = {k: dic.get(c, ("", ""))[1] for k, c in cols.items()}
 
     anchor, anchor_note = sc.gestation_anchor(ids)
     t1_dates = {}
@@ -225,7 +271,7 @@ def read_all():
             root_locked.append(dn)
     last = load_json(last_path) if os.path.exists(last_path) else None
     return dict(read_date=TODAY, folders=folders, people=people, n_study=n_study, survey=survey, anchor=anchor,
-                anchor_note=anchor_note, t1_dates=t1_dates, survey_dates=survey_dates, survey_week=survey_week,
+                anchor_note=anchor_note, t1_dates=t1_dates, survey_dates=survey_dates, survey_week=survey_week, survey_scores=survey_scores, measure_cols=measure_cols,
                 enrol_week=enrol_week, study_groups=study_groups, root_dirs=root_dirs, root_locked=root_locked, last=last)
 
 
@@ -245,6 +291,7 @@ survey_dates = D.get("survey_dates", {})  # older caches lack these: overlays th
 survey_people = {k: set(v) for k, v in survey_dates.items()}
 survey_week, enrol_week = D.get("survey_week", collections.Counter()), D.get("enrol_week", collections.Counter())
 study_groups = D.get("study_groups", {})
+survey_scores, measure_cols = D.get("survey_scores", {}), D.get("measure_cols", {})
 study_rows = [None] * D["n_study"]
 opened = {p: r for p, r in people.items() if r is not None}
 n_open = len(opened)
@@ -409,7 +456,8 @@ def delta(key, now):
     return "%+d" % d if d else ""
 
 
-TABS = [("overview", "Overview"), ("coverage", "Coverage"), ("time", "Over time"), ("sleep", "Sleep"), ("surveys", "Surveys"), ("about", "Changes and definitions")]
+TABS = [("overview", "Overview"), ("coverage", "Coverage"), ("time", "Over time"), ("sleep", "Sleep"), ("scores", "Questionnaires"),
+        ("surveys", "Surveys"), ("about", "Changes and definitions")]
 P = Page(TABS, VD, tables=False)  # Rohan does not use the Table button on the dashboard
 view = P.view
 
@@ -596,6 +644,71 @@ if cal_weeks:
          "Weekly enrolments and survey completions are in the table (they are weekly counts, so they do not share this scale).", defn=True,
          overlays=[("nights", "Valid nights", "Dashed: people with at least one valid night that week.")])
 
+# questionnaire scores and self-reported sleep (survey windows, participants only; aggregates, counts under 5 hidden)
+win_labels = [l for l in dict.fromkeys(l for g, l, o, n in sorted(survey, key=lambda x_: x_[2]) if g == "Participants") if l in survey_scores]
+
+
+def answer_labels(choices):
+    """REDCap-style "1, Very good | 2, Fairly good" (or 1=..;2=..) -> {1.0: "Very good", ...}."""
+    out = {}
+    for part in re.split(r"\s*[|;]\s*", choices or ""):
+        m = re.match(r"\s*(-?\d+(?:\.\d+)?)\s*[,=:]\s*(.+)", part)
+        if m:
+            out[float(m.group(1))] = m.group(2).strip()[:40]
+    return out
+
+
+def score_chart(vals, bands):
+    k = len(vals)
+    rows = []
+    lo = -1
+    for hi, lab in bands:
+        rows.append((lab, sum(lo < v <= hi for v in vals)))
+        lo = hi
+    med = statistics.median(vals) if k >= 10 else None
+    return hero(show(k), "completed this score" + ("; median %.0f" % med if med is not None else "")) + countbars(rows, k, lab=230)
+
+
+for key, mlabel, _, _, bands in MEASURES:
+    wins = [w for w in win_labels if len(survey_scores[w].get(key, [])) >= MIN_N]
+    if not wins:
+        continue
+    if bands:
+        view("scores", key, mlabel.split(" (")[0], mlabel + " by survey window",
+             "Participants' total scores in standard severity bands. Choose the survey window.",
+             {w: score_chart(survey_scores[w][key], bands) for w in wins}, None,
+             "Scores as calculated in the survey export. Bands follow the usual cut-offs. Only windows with 5 or more scores are shown; "
+             "bands with fewer than 5 people show as <5.", controls=[("win", "Window", [(w, w) for w in wins])])
+if not any(v["tab"] == "scores" for v in P.views):
+    view("scores", "noscores", "Scores", "Questionnaire scores", "No PHQ-8 or GAD-7 score column was found in the survey exports.",
+         '<p class="sub">Run overlay_checks.py and check the survey column names.</p>', None, "")
+
+
+def self_report(key, w):
+    vals = survey_scores[w].get(key, [])
+    if key == "sleeph":
+        bins = [("5 h or less", lambda v: v <= 5), ("6 h", lambda v: 5 < v <= 6.5), ("7 h", lambda v: 6.5 < v <= 7.5),
+                ("8 h", lambda v: 7.5 < v <= 8.5), ("9 h or more", lambda v: v > 8.5)]
+        rows = [(lab, sum(f(v) for v in vals)) for lab, f in bins]
+    else:
+        names = answer_labels(survey_scores[w].get("_choices", {}).get(key, ""))
+        rows = [(names.get(v, "answer %g" % v), sum(x == v for x in vals)) for v in sorted(set(vals))]
+    return hero(show(len(vals)), "answered at %s" % w) + countbars(rows, len(vals), lab=230)
+
+
+sr = {"%s|%s" % (k_, w): self_report(k_, w) for k_ in ("sleepq", "sleeph") for w in win_labels if len(survey_scores[w].get(k_, [])) >= MIN_N}
+if sr:
+    items = [(k_, lab) for k_, lab in (("sleepq", "sleep quality"), ("sleeph", "usual hours")) if any(s.startswith(k_ + "|") for s in sr)]
+    wins = [w for w in win_labels if any(s.endswith("|" + w) for s in sr)]
+    for k_, _ in items:
+        for w in wins:
+            sr.setdefault("%s|%s" % (k_, w), '<p class="sub">Fewer than 5 answers for this item at this window.</p>')
+    view("sleep", "selfsleep", "Self-reported sleep", "Self-reported sleep by survey window",
+         "Answers to the survey sleep questions. Choose the item and the survey window.",
+         sr, None, "From the pregnancy surveys, not the watch. Compare with Hours asleep, which comes from the watch: people often "
+         "report more sleep than Garmin records, or less, depending on how they count time in bed.",
+         controls=[("item", "Item", items), ("win", "Window", [(w, w) for w in wins])])
+
 # surveys
 sv = sorted(survey, key=lambda x_: (x_[2], x_[0]))
 labels = []
@@ -633,7 +746,8 @@ view("about", "defs", "Definitions", "Definitions used", "Change with environmen
          "Ready for analysis: first survey plus at least %d valid nights within %d days of its date (DASH_READY_NIGHTS, DASH_READY_DAYS)." % (READY_NIGHTS, READY_DAYS),
          "Daily records with heart-rate samples: %s of %s." % (show(hr_share[0]), show(hr_share[1])),
          "Counts under 5 show as <5 and are not drawn. The last 2 days are left out of time charts (upload delay).",
-         "Gestational age from %s." % (anchor_note or "-")]),
+         "Gestational age from %s." % (anchor_note or "-"),
+         "Questionnaire columns used: %s." % ("; ".join("%s: %s" % (w, ", ".join("%s = %s" % kv for kv in sorted(c.items()))) for w, c in measure_cols.items() if c) or "none found")]),
      None, "These are first choices, open to change.")
 
 # ---------- page ----------
