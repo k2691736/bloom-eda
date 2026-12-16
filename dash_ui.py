@@ -48,12 +48,13 @@ def hbars(rows, total, unit="of open folders", lab=200, prev=None):
     return "".join(out)
 
 
-def lines(xs, series, ymax, ylab, xlab, shades=(), xfmt=str, marks=(), ghosts=(), vmarks=(), refs=(), yfmt=None):
+def lines(xs, series, ymax, ylab, xlab, shades=(), xfmt=str, marks=(), ghosts=(), vmarks=(), refs=(), yfmt=None, bands=()):
     """series: (name, css class, [y or None], overlay key or None). One y axis; None = gap (small count hidden).
     marks: (x, y, label, overlay key) drawn as diamonds. Overlay layers start hidden and are switched by buttons.
     ghosts: (css class, [y or None]) from the last run, shown only with "Compare with last run".
     vmarks: (x, label) faint vertical event lines. refs: (y, label) faint horizontal target lines.
-    yfmt: label function for the y ticks (e.g. clock times); default is the number plus ylab."""
+    yfmt: label function for the y ticks (e.g. clock times); default is the number plus ylab.
+    bands: (css class, [low or None], [high or None]) drawn as a shaded range behind the lines."""
     W, H, L, R, T, B = 760, 330, 48, 16, 14, 42
     sx = lambda i: L + (W - L - R) * (i / max(1, len(xs) - 1))
     sy = lambda v: T + (H - T - B) * (1 - v / ymax) if ymax else H - B
@@ -72,6 +73,16 @@ def lines(xs, series, ymax, ylab, xlab, shades=(), xfmt=str, marks=(), ghosts=()
         if i % step == 0:
             out.append('<text x="%.1f" y="%d" class="axis" text-anchor="middle">%s</text>' % (sx(i), H - B + 16, escape(xfmt(x))))
     out.append('<text x="%d" y="%d" class="axis" text-anchor="middle">%s</text>' % ((W + L) // 2, H - 4, escape(xlab)))
+    for cls, lo, hi in bands:
+        seg = []
+        for i, (a, b) in enumerate(list(zip(lo, hi)) + [(None, None)]):
+            if a is None or b is None:
+                if len(seg) > 1:
+                    pts = [(sx(j), sy(h)) for j, _, h in seg] + [(sx(j), sy(l)) for j, l, _ in reversed(seg)]
+                    out.append('<polygon points="%s" class="band %s"/>' % (" ".join("%.1f,%.1f" % pt for pt in pts), cls))
+                seg = []
+            else:
+                seg.append((i, a, b))
     for y, lab in refs:
         out.append('<g><title>%s</title><line x1="%d" x2="%d" y1="%.1f" y2="%.1f" class="vmark"/><text x="%d" y="%.1f" class="axis vlab" text-anchor="end">%s</text></g>' % (
             escape(lab), L, W - R, sy(y), sy(y), W - R - 2, sy(y) - 4, escape(lab)))
@@ -160,7 +171,7 @@ def countbars(rows, total, attention=(), colours=None, lab=170):
     return "".join(out)
 
 
-def timeline(bands, cuts=(), span=21):
+def timeline(bands, cuts=(), span=21, today=None):
     """Days-back timeline: today on the right. bands: (label, first day, last day or None = open-ended, count, css class),
     drawn as coloured stretches with the count above. cuts: (day, label) dashed markers. Counts under 5 print as "<5"."""
     W, x0, x1, y = 760, 30, 730, 92
@@ -171,7 +182,13 @@ def timeline(bands, cuts=(), span=21):
         out.append('<g><title>%s: %s</title><rect x="%.1f" y="%d" width="%.1f" height="26" rx="4" class="%s"/></g>' % (escape(lab), show(k), xa + 1, y, xb - xa - 2, cls))
         out.append('<text x="%.1f" y="%d" class="big" text-anchor="middle">%s</text>' % ((xa + xb) / 2, y - 14, show(k)))
         out.append('<text x="%.1f" y="%d" class="lab" text-anchor="middle">%s</text>' % ((xa + xb) / 2, y + 46, escape(lab)))
-    for d, lab in ((0, "today"), (3, "3 days ago"), (8, "8 days"), (15, "15 days"), (span, "%d+ days" % span)):
+    from datetime import timedelta
+    when = lambda d: (today - timedelta(days=d)).strftime("%d %b").lstrip("0") if today else None
+    if today:
+        out.append('<text x="%.1f" y="%d" class="axis" text-anchor="end">read date</text>' % (sx(0), y + 80))
+    ticks = ((0, when(0) or "today"), (3, when(3) or "3 days ago"), (8, when(8) or "8 days"),
+             (15, when(15) or "15 days"), (span, "%s or earlier" % when(span) if today else "%d+ days" % span))
+    for d, lab in ticks:
         out.append('<text x="%.1f" y="%d" class="axis" text-anchor="%s">%s</text>' % (sx(d), y + 64, "end" if d == 0 else "start" if d == span else "middle", lab))
     for d, lab in cuts:
         out.append('<line x1="%.1f" x2="%.1f" y1="%d" y2="%d" class="vmark"/><text x="%.1f" y="%d" class="axis vlab" text-anchor="middle">%s</text>' % (
@@ -362,6 +379,7 @@ a.card:hover{border-color:var(--s1)}.card b{font-size:30px;color:var(--ink);font
 .next{display:flex;align-items:center;justify-content:center;border-left:1px solid var(--grid);color:var(--s1);text-decoration:none;font-size:56px}.next:hover{background:var(--shade)}
 .grid{stroke:var(--grid)}.axis{fill:var(--muted);font-size:11px}.lab{fill:var(--ink2);font-size:12px}.val{fill:var(--ink);font-size:12px}
 .s1{fill:var(--s1)}.s2{fill:var(--s2)}.s3{fill:var(--s3)}.s5{fill:var(--s5)}.s6{fill:var(--s6)}.s4{fill:var(--s4)}.shade{fill:var(--shade)}.hit{fill:transparent}.mark{fill:var(--s5)}
+.band{opacity:.18;stroke:none}.band.s1{fill:var(--s1)}.key i.band{opacity:.35;background:var(--s1)}
 .line{fill:none;stroke-width:2}.line.dash{stroke-dasharray:5 4}.line.s1{stroke:var(--s1)}.line.s2{stroke:var(--s2)}.line.s3{stroke:var(--s3)}.line.s5{stroke:var(--s5)}.line.s6{stroke:var(--s6)}
 .dot.s1{fill:var(--s1)}.dot.s2{fill:var(--s2)}.dot.s3{fill:var(--s3)}.dot.s5{fill:var(--s5)}.dot.s6{fill:var(--s6)}
 .ov{display:none}.ov.on{display:inline}g.ov.on{display:inline}

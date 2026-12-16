@@ -508,11 +508,11 @@ SINCE_LAB = {"0-2 days": "Up to date (0-2 days)", "3-7 days": "Recent (3-7 days)
 SINCE_CLS = {"Up to date (0-2 days)": "s1", "Recent (3-7 days)": "s3", "Gap (8-14 days)": "s6", "Stopped (over 14 days)": "s2"}
 n_since = sum(since.values())
 view("overview", "since", "Last data received", "How recently each watch sent data",
-     "People with daily Garmin data, by how many days ago their watch last sent data. Today is on the right.",
+     "People with daily Garmin data, by the date their watch last sent data, counting back from the read date on the right. Files arrive about 36 hours late, so the newest data is usually from 2 days before the read date.",
      hero(show(since["0-2 days"]), "of %s are up to date; %s have stopped sending (over 2 weeks)" % (show(n_since), show(since["over 14 days"]))) +
      timeline([("Up to date", 0, 2, since["0-2 days"], "s1"), ("Recent", 3, 7, since["3-7 days"], "s3"),
                ("Gap", 8, 14, since["8-14 days"], "s6"), ("Stopped", 15, None, since["over 14 days"], "s2")],
-              cuts=[(3, "up to date until here"), (15, "stopped from here")]),
+              cuts=[(3, "up to date until here"), (15, "stopped from here")], today=TODAY),
      None, "Files reach the TRE about 36 hours after recording, so up to date means data from the last 2 days. Stopped usually "
      "means the watch is no longer worn or synced: worth raising with the study team (who they are stays in the TRE).")
 
@@ -798,9 +798,9 @@ def spread_chart(pw, name, ylab, ymax=None, yfmt=None, refs=()):
     get = lambda f: [q(pw[w], f) if len(pw.get(w, [])) >= MIN_SUMMARY else None for w in xs]
     med, lo, hi = get(.5), get(.25), get(.75)
     top = ymax or max(v for v in hi if v is not None) * 1.05
-    return legend([(name + ", median", "s1", None), ("25th to 75th percentile", "s5", None)]) + \
-        lines(xs, [("75th percentile", "s5", hi, None), ("Median", "s1", med, None), ("25th percentile", "s5", lo, None)],
-              nice(top), ylab, "week of pregnancy", vmarks=[m for m in TRI_MARKS if m[0] in xs], yfmt=yfmt, refs=refs)
+    return legend([(name + ", median", "s1", None), ("25th to 75th percentile", "band", None)]) + \
+        lines(xs, [("Median", "s1", med, None)], nice(top), ylab, "week of pregnancy",
+              vmarks=[m for m in TRI_MARKS if m[0] in xs], yfmt=yfmt, refs=refs, bands=[("s1", lo, hi)])
 
 
 def multi_chart(series, ylab, ymax):
