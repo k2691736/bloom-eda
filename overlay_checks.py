@@ -55,7 +55,7 @@ for fp in sorted(glob.glob(os.path.join(sc.ROOT, "APP_Analytics", "**", "*.json"
             pids.add(str(e["participant_id"]))
         for src in (e, e.get("properties") if isinstance(e.get("properties"), dict) else {}):
             for k, v in src.items():
-                if PLATFORM.search(str(k)) and isinstance(v, (str, int, float)):
+                if PLATFORM.search(str(k)) and not re.search(r"id$|uuid|serial|token", str(k), re.I) and isinstance(v, (str, int, float)):
                     props[k][str(v)[:30]] += 1
 say("participant IDs in app events: %s" % show(len(pids)))
 base = sc.garmin_dir()
