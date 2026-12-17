@@ -6,13 +6,15 @@ Wear: a minute counts as worn if the daily summary has a heart-rate sample in it
 2. Semisimulation (Herrmann et al. 2014, Br J Sports Med 48:278): reference days (wear >= REF h) are masked with the
    worn minutes of real lower-wear days (donors, by wear band). Each measure is recomputed on the masked day and
    compared with the full reference day: absolute percent error (APE) and signed percent error (bias).
-   Suggested threshold = lowest band whose median APE <= TOL for that measure.
+   Suggested threshold = lowest band meeting rule A (median APE <= TOL) or rule B (SHARE% of simulations with APE <= TOL).
+3. by 24-h wear (all measures); 4. by wear within a waking window (WEAR_WAKE, default 7,22 = 07:00-22:00; steps and
+   active minutes), because for additive measures the timing of non-wear matters, not only the amount.
    Measures: steps and active minutes (epochs, additive), mean heart rate (HR samples) and mean stress (stressdetails).
    First and last day of each participant's data are left out of reference and donor days (set-up and last sync).
 
 Aggregates only, printed and saved to ~/spain_figs/wear/: counts under 5 print as "<5"; percentiles need 10+ participants.
 Settings (environment): SPAIN_ROOT (default /dataset/GLUCO_CGM), SPAIN_GARMIN (Garmin folder name), WEAR_REF (21.6),
-WEAR_TOL (10), WEAR_DONORS (5 donor days per reference day and band), WEAR_SEED (1), WEAR_WORKERS (16).
+WEAR_TOL (10), WEAR_SHARE (80), WEAR_WAKE (7,22), WEAR_DONORS (5 donor days per reference day and band), WEAR_SEED (1), WEAR_WORKERS (16).
 Run in the TRE: python3 wear_thresholds.py
 """
 import os, re, sys, json, time, random, statistics, collections
@@ -28,6 +30,12 @@ WORKERS = int(os.environ.get("WEAR_WORKERS", 16))
 THRESHOLDS = [0.01, 10, 12, 14, 16, 19.2, 21.6]  # hours/day; 0.01 = any wear; 19.2 = 80%, 21.6 = 90% of 24 h
 BANDS = [(10, 12), (12, 14), (14, 16), (16, 19.2), (19.2, REF)]  # donor wear bands (h)
 MIN_N, MIN_SUMMARY = 5, 10
+WAKE = tuple(int(x) for x in os.environ.get("WEAR_WAKE", "7,22").split(","))  # waking window, local clock hours
+WAKE_MASK = sum(1 << m for m in range(WAKE[0] * 60, WAKE[1] * 60))
+WAKE_SPAN = WAKE[1] - WAKE[0]
+WAKE_BANDS = [(x, y) for x, y in [(8, 10), (10, 11), (11, 12), (12, 13), (13, 14), (14, WAKE_SPAN - 0.25)] if x < WAKE_SPAN]
+WAKE_THRESHOLDS = [8, 10, 12, 13, 14]
+SHARE = float(os.environ.get("WEAR_SHARE", 80))  # rule B: this % of simulations within TOL
 OUT = os.path.join(os.path.expanduser("~"), "spain_figs", "wear")
 QMASK = [((1 << 15) - 1) << (15 * q) for q in range(96)]  # minutes of each 15-min epoch
 lines_out = []
@@ -169,6 +177,10 @@ def measures(d, keep):
             "Mean heart rate": sum(hr) / len(hr) if hr else None, "Mean stress": sum(st) / len(st) if st else None}
 
 
+def wake_h(mask):
+    return bin(mask & WAKE_MASK).count("1") / 60
+
+
 def pct(s, p):
     if not s:
         return None
@@ -235,58 +247,78 @@ for t in THRESHOLDS:
 table(["Threshold", "Participants (1+ valid day)", "Valid days", "% of days", "Participants with a week of 4+ valid days",
        "Median valid days per participant"], rows)
 
-# 3. semisimulation
-rnd = random.Random(SEED)
-donors = {b: [] for b in BANDS}
-for p in people:
-    for cd in p["inner"]:
-        h = bin(p["days"][cd]["mask"]).count("1") / 60
-        for b in BANDS:
-            if b[0] <= h < b[1]:
-                donors[b].append(p["days"][cd]["mask"])
+rows = []
+for t in WAKE_THRESHOLDS:
+    per = [sum(wake_h(d["mask"]) >= t for d in p["days"].values()) for p in people]
+    vd = sorted(x for x in per if x > 0)
+    rows.append(("%g h of %g (%02d:00-%02d:00)" % (t, WAKE_SPAN, WAKE[0], WAKE[1]), show(sum(x > 0 for x in per)), show(sum(per)),
+                 "%.0f%%" % (100 * sum(per) / len(wear)) if wear else "", "%.0f" % pct(vd, .5) if len(vd) >= MIN_SUMMARY else ""))
+table(["Waking-window threshold", "Participants (1+ valid day)", "Valid days", "% of days", "Median valid days per participant"], rows)
+
+# 3 and 4. semisimulation
+def simulate(title, bands, hours, names):
+    """Mask reference days with donor days from each band (band chosen by hours(donor mask)); print error tables."""
+    rnd = random.Random(SEED)
+    donors = {b: [] for b in bands}
+    for p in people:
+        for cd in p["inner"]:
+            h = hours(p["days"][cd]["mask"])
+            for b in bands:
+                if b[0] <= h < b[1]:
+                    donors[b].append(p["days"][cd]["mask"])
+    say(title)
+    table(["Donor band", "Donor days"], [("%g-%g h" % b, show(len(donors[b]))) for b in bands])
+    res = collections.defaultdict(lambda: collections.defaultdict(list))  # band -> measure -> [(participant, ape, signed, wear)]
+    for pi, d in refs:
+        full = measures(d, d["mask"])
+        for b in bands:
+            if len(donors[b]) < MIN_N:
+                continue
+            for _ in range(DONORS):
+                keep = d["mask"] & rnd.choice(donors[b])
+                m = measures(d, keep)
+                kw = hours(keep)
+                for k in names:
+                    v = m[k]
+                    if v is not None and full[k]:
+                        res[b][k].append((pi, 100 * abs(v - full[k]) / abs(full[k]), 100 * (v - full[k]) / abs(full[k]), kw))
+    by_median, by_share = {}, {}
+    for k in names:
+        say("%s (additive: masked total vs full day)" % k if k in ("Steps", "Active minutes") else "%s (average over worn minutes)" % k)
+        rows = []
+        for b in bands:
+            r = res[b][k]
+            np_ = len({x[0] for x in r})
+            if np_ < MIN_SUMMARY:
+                rows.append(("%g-%g h" % b, show(np_), "", "", "", "", "", ""))
+                continue
+            ape, sgn, kw = sorted(x[1] for x in r), sorted(x[2] for x in r), [x[3] for x in r]
+            med, share = pct(ape, .5), 100 * sum(x <= TOL for x in ape) / len(ape)
+            rows.append(("%g-%g h" % b, str(np_), "%.1f" % statistics.mean(kw), "%.1f (%.1f-%.1f)" % (med, pct(ape, .25), pct(ape, .75)),
+                         "%.1f" % statistics.mean(ape), "%.1f" % pct(sgn, .5), "%.0f%%" % share,
+                         "%.0f%%" % (100 * sum(x <= 5 for x in ape) / len(ape))))
+            if med <= TOL and k not in by_median:
+                by_median[k] = b[0]
+            if share >= SHARE and k not in by_share:
+                by_share[k] = b[0]
+        table(["Donor band", "Participants", "Mean wear after masking (h)", "Median APE % (IQR)", "Mean APE %", "Median signed error %",
+               "Simulations APE <= %g%%" % TOL, "Simulations APE <= 5%"], rows)
+    say("Suggested minimum (lowest band from %g h): rule A = median APE <= %g%%; rule B = %g%%+ of simulations with APE <= %g%%" % (bands[0][0], TOL, SHARE, TOL))
+    for k in names:
+        say("  %s: A %s; B %s" % (k, "%g h" % by_median[k] if k in by_median else "not reached",
+                                   "%g h" % by_share[k] if k in by_share else "not reached"))
+    say()
+
+
 refs = [(pi, p["days"][cd]) for pi, p in enumerate(people) for cd in sorted(p["ref"])]
-n_ref_p = len({pi for pi, _ in refs})
-say("3. Semisimulation: reference days with wear >= %g h: %s days from %s participants; %d donor days per reference day and band" % (
-    REF, show(len(refs)), show(n_ref_p), DONORS))
-table(["Donor band", "Donor days"], [("%g-%g h" % b, show(len(donors[b]))) for b in BANDS])
-res = collections.defaultdict(lambda: collections.defaultdict(list))  # band -> measure -> [(participant, ape, signed, wear)]
-for pi, d in refs:
-    full = measures(d, d["mask"])
-    for b in BANDS:
-        if len(donors[b]) < MIN_N:
-            continue
-        for _ in range(DONORS):
-            keep = d["mask"] & rnd.choice(donors[b])
-            m = measures(d, keep)
-            kw = bin(keep).count("1") / 60
-            for k, v in m.items():
-                if v is not None and full[k]:
-                    res[b][k].append((pi, 100 * abs(v - full[k]) / abs(full[k]), 100 * (v - full[k]) / abs(full[k]), kw))
-names = ["Steps", "Active minutes", "Mean heart rate", "Mean stress"]
-suggest = {}
-for k in names:
-    say("%s (additive: masked total vs full day)" % k if k in ("Steps", "Active minutes") else "%s (average over worn minutes)" % k)
-    rows = []
-    for b in BANDS:
-        r = res[b][k]
-        np_ = len({x[0] for x in r})
-        if np_ < MIN_SUMMARY:
-            rows.append(("%g-%g h" % b, show(np_), "", "", "", "", ""))
-            continue
-        ape, sgn, kw = sorted(x[1] for x in r), sorted(x[2] for x in r), [x[3] for x in r]
-        med = pct(ape, .5)
-        rows.append(("%g-%g h" % b, str(np_), "%.1f" % statistics.mean(kw), "%.1f (%.1f-%.1f)" % (med, pct(ape, .25), pct(ape, .75)),
-                     "%.1f" % pct(sgn, .5), "%.0f%%" % (100 * sum(x <= TOL for x in ape) / len(ape)),
-                     "%.0f%%" % (100 * sum(x <= 5 for x in ape) / len(ape))))
-        if med <= TOL and k not in suggest:
-            suggest[k] = b[0]
-    table(["Donor band", "Participants", "Mean wear after masking (h)", "Median APE % (IQR)", "Median signed error %",
-           "Simulations APE <= %g%%" % TOL, "Simulations APE <= 5%"], rows)
-say("Suggested minimum wear (lowest band with median APE <= %g%%; bands checked from %g h):" % (TOL, BANDS[0][0]))
-for k in names:
-    say("  %s: %s" % (k, "%g h" % suggest[k] if k in suggest else "not reached below %g h" % REF))
+say("Reference days (wear >= %g h of 24): %s days from %s participants; %d donor days per reference day and band" % (
+    REF, show(len(refs)), show(len({pi for pi, _ in refs})), DONORS))
 say()
-say("Run time %.0f s. Settings: REF %g h, TOL %g%%, DONORS %d, SEED %d." % (time.time() - t_start, REF, TOL, DONORS, SEED))
+simulate("3. Semisimulation by 24-h wear", BANDS, lambda m: bin(m).count("1") / 60,
+         ["Steps", "Active minutes", "Mean heart rate", "Mean stress"])
+simulate("4. Semisimulation by waking-window wear (%02d:00-%02d:00, %g h; additive measures)" % (WAKE[0], WAKE[1], WAKE[1] - WAKE[0]),
+         WAKE_BANDS, wake_h, ["Steps", "Active minutes"])
+say("Run time %.0f s. Settings: REF %g h, TOL %g%%, SHARE %g%%, WAKE %s, DONORS %d, SEED %d." % (time.time() - t_start, REF, TOL, SHARE, WAKE, DONORS, SEED))
 
 os.makedirs(OUT, exist_ok=True)
 path = os.path.join(OUT, "wear_thresholds_%s.txt" % date.today())
