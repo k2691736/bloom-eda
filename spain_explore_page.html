@@ -1,0 +1,679 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>GLUCO-CGM Data Explorer</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: no page scroll. Tabs left, one chart in the centre with source chips and view buttons above it,
+   measure list and "About this chart" on the right, previous/next below. Built by spain_explore.py. */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --ink:#17232a; --muted:#5b6b73; --line:#d9e0e3; --soft:#e9eef0;
+  --api:#7b3f6e; --api-soft:rgba(123,63,110,.16); --sdk:#1f7a80; --partner:#3d5fa8; --survey:#a8650f; --app:#56646c;
+  --win:rgba(168,101,15,.09); --warn:#b3261e;
+  --f-head:"IBM Plex Sans Condensed","Arial Narrow",system-ui,sans-serif; --f-body:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --f-num:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#12181b; --panel:#1a2226; --ink:#e4eaec; --muted:#9aa9b0; --line:#2c373c; --soft:#222c31;
+  --api:#d58cc4; --api-soft:rgba(213,140,196,.2); --sdk:#5cc2c8; --partner:#8aa6e8; --survey:#e0a54c; --app:#a7b4ba;
+  --win:rgba(224,165,76,.1); --warn:#f2867d; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#12181b; --panel:#1a2226; --ink:#e4eaec; --muted:#9aa9b0; --line:#2c373c; --soft:#222c31;
+  --api:#d58cc4; --api-soft:rgba(213,140,196,.2); --sdk:#5cc2c8; --partner:#8aa6e8; --survey:#e0a54c; --app:#a7b4ba;
+  --win:rgba(224,165,76,.1); --warn:#f2867d; color-scheme:dark}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:13px/1.4 var(--f-body);overflow:hidden}
+button,select,input{font:inherit;color:inherit}
+.app{height:100%;display:grid;grid-template-rows:auto 1fr;padding:0 16px;box-sizing:border-box}
+header{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding-block:10px 8px;border-bottom:1px solid var(--line)}
+header h1{font:600 19px/1.1 var(--f-head);margin:0;letter-spacing:.01em}
+header .sub{color:var(--muted);font-size:12px}
+.banner{background:var(--survey);color:var(--panel);font-weight:600;font-size:12px;padding:3px 9px;border-radius:3px}
+.main{display:grid;grid-template-columns:184px minmax(0,1fr) 270px;gap:16px;min-height:0;padding-block:12px}
+nav{display:flex;flex-direction:column;gap:2px;min-height:0;overflow:auto}
+nav button{text-align:left;border:0;background:none;padding:7px 10px;border-radius:4px;cursor:pointer;font:500 14px/1.2 var(--f-head);color:var(--muted);display:flex;gap:8px;align-items:center}
+nav button i{width:8px;height:8px;border-radius:2px;flex:none}
+nav button:hover{background:var(--soft);color:var(--ink)}
+nav button[aria-current="true"]{background:var(--panel);color:var(--ink);box-shadow:inset 0 0 0 1px var(--line)}
+nav .sep{height:1px;background:var(--line);margin:6px 4px}
+.centre{display:grid;grid-template-rows:auto auto auto minmax(0,1fr) auto;gap:8px;min-height:0;min-width:0}
+.chips,.views{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.chips .lab{font:600 11px var(--f-head);color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin:0 4px 0 6px}
+.chip{border:1px solid var(--line);background:var(--panel);padding:3px 9px;border-radius:12px;cursor:pointer;font-size:12px;display:flex;gap:6px;align-items:center}
+.chip small{font-family:var(--f-num);color:var(--muted);font-size:11px}
+.chip:hover{border-color:var(--muted)}
+.chip[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.chip[aria-pressed="true"] small{color:inherit;opacity:.75}
+.chip.dim{opacity:.55}
+.views button{border:0;border-bottom:2px solid transparent;background:none;padding:4px 8px;cursor:pointer;font:500 13px var(--f-head);color:var(--muted)}
+.views button:hover:not(:disabled){color:var(--ink)}
+.views button[aria-pressed="true"]{color:var(--ink);border-bottom-color:var(--accent,var(--api))}
+.views button:disabled{opacity:.35;cursor:default}
+.cards{display:flex;gap:8px;flex-wrap:wrap}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:5px 10px;min-width:140px}
+.card b{display:block;font:500 15px var(--f-num)}
+.card span{color:var(--muted);font-size:11px}
+.chart{background:var(--panel);border:1px solid var(--line);border-radius:4px;position:relative;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+.chart h2{font:600 15px/1.2 var(--f-head);margin:0;padding:10px 14px 0;text-wrap:balance}
+.chart .note{color:var(--muted);font-size:12px;padding:2px 14px 0}
+.plot{flex:1;min-height:0;position:relative}
+.plot svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+.plot .html{position:absolute;inset:0;overflow:auto;padding:8px 14px}
+.foot{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.foot button{border:1px solid var(--line);background:var(--panel);border-radius:4px;padding:4px 10px;cursor:pointer}
+.foot button:hover{border-color:var(--muted)}
+.readout{flex:1;min-width:0;font:12px var(--f-num);color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.keys{color:var(--muted);font-size:11px}
+aside{display:flex;flex-direction:column;gap:10px;min-height:0}
+aside h3{font:600 11px var(--f-head);text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 4px}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:10px 12px;min-height:0}
+.box.grow{flex:1;overflow:auto}
+.box p{margin:0 0 6px}
+#search{width:100%;box-sizing:border-box;border:1px solid var(--line);background:var(--bg);border-radius:3px;padding:4px 7px;margin-bottom:6px}
+#field{width:100%;border:1px solid var(--line);background:var(--bg);border-radius:3px;font-size:12px}
+#field option{padding:2px 4px}
+#field option:disabled{color:var(--muted)}
+#field:disabled{opacity:.45}
+.def code{overflow-wrap:anywhere}
+.def{font-size:12px;color:var(--muted)}
+.def b{color:var(--ink);font-weight:500}
+svg text{fill:var(--muted);font:11px var(--f-body)}
+svg .axis line,svg .grid line{stroke:var(--line)}
+svg .tick{fill:var(--muted);font:10.5px var(--f-num)}
+svg .ttl{fill:var(--ink);font:600 11px var(--f-head)}
+svg .lbl{fill:var(--ink);font-size:11.5px}
+svg .val{fill:var(--ink);font:11px var(--f-num)}
+svg .sup{fill:var(--muted);font:10px var(--f-num)}
+svg .hit{fill:transparent;cursor:crosshair}
+svg .row{cursor:pointer}
+svg .row:hover .rowbg{fill:var(--soft)}
+.board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;height:100%}
+.board .col{min-width:0;display:flex;flex-direction:column;gap:1px}
+.board h4{font:600 12px var(--f-head);margin:0 0 4px;display:flex;justify-content:space-between;gap:6px;border-bottom:2px solid var(--c);padding-bottom:3px}
+.board h4 span{font:400 11px var(--f-num);color:var(--muted)}
+.board button{display:grid;grid-template-columns:minmax(0,1fr) 44px 34px;gap:6px;align-items:center;border:0;background:none;padding:2px 3px;border-radius:3px;cursor:pointer;text-align:left;font-size:12px}
+.board button:hover{background:var(--soft)}
+.board .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.board .bar{height:8px;background:var(--soft);border-radius:2px;position:relative;overflow:hidden}
+.board .bar i{position:absolute;inset:0 auto 0 0;background:var(--c)}
+.board .n{font:11px var(--f-num);text-align:right}
+table.t{border-collapse:collapse;font-size:12px;width:100%}
+table.t th,table.t td{border-bottom:1px solid var(--line);padding:4px 8px;text-align:left}
+table.t td.num,table.t th.num{text-align:right;font-family:var(--f-num)}
+table.t th{font:600 11px var(--f-head);color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.prose{max-width:72ch;font-size:13px}
+.prose h4{font:600 13px var(--f-head);margin:12px 0 4px}
+.prose p,.prose li{margin:0 0 5px}
+.prose code{font:12px var(--f-num);background:var(--soft);padding:0 3px;border-radius:2px}
+:focus-visible{outline:2px solid var(--accent,var(--api));outline-offset:1px}
+@media (max-width:980px){
+  body{overflow-y:auto;overflow-x:hidden}
+  .app{height:auto}
+  .main{grid-template-columns:minmax(0,1fr)}
+  nav{flex-direction:row;flex-wrap:wrap}
+  nav .sep{display:none}
+  .chart{height:440px}
+  .board{grid-template-columns:repeat(2,minmax(0,1fr));height:auto}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style></head><body>
+<div class="app">
+<header><h1>GLUCO-CGM data explorer</h1><span class="sub" id="sub"></span><span id="ban"></span></header>
+<div class="main">
+<nav id="nav" aria-label="Data types"></nav>
+<section class="centre">
+  <div class="chips" id="chips"></div>
+  <div class="views" id="views" role="toolbar" aria-label="Views"></div>
+  <div class="cards" id="cards"></div>
+  <div class="chart"><h2 id="title"></h2><div class="note" id="note"></div><div class="plot" id="plot"></div></div>
+  <div class="foot"><button id="prev" type="button">&larr; Previous view</button><button id="next" type="button">Next view &rarr;</button>
+    <span class="readout" id="readout"></span><span class="keys">Arrow keys: &larr; &rarr; views, &uarr; &darr; data types</span></div>
+</section>
+<aside>
+  <div class="box" id="pickbox"><h3 id="pickh">Measure</h3><input id="search" type="search" placeholder="Search questions" hidden><select id="field" size="10" aria-label="Measure"></select></div>
+  <div class="box grow"><h3>About this chart</h3><div id="about" class="def"></div></div>
+</aside>
+</div></div>
+<script>
+const D = /*__DATA__*/null;
+const M = D.meta, MIN = M.min_n, SUM = M.min_summary;
+const $ = id => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const GROUPC = {"Garmin Health API": "--api", "Garmin SDK": "--sdk", "Partner phone data": "--partner", "Surveys": "--survey", "App": "--app"};
+const MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const fmt = (x, u) => x == null ? "–" : (Math.abs(x) >= 100 ? Math.round(x).toLocaleString("en-GB") : Math.abs(x) >= 10 ? (+x.toFixed(1)).toLocaleString("en-GB") : (+x.toFixed(2)).toLocaleString("en-GB")) + (u ? (u === "%" || u === "°C" ? u : " " + u) : "");
+const cnt = n => n == null ? "<5" : n.toLocaleString("en-GB");
+const pc = (n, of) => n == null || !of ? "" : " (" + Math.round(100 * n / of) + "%)";
+const dshort = s => { const d = new Date(s + "T00:00:00"); return d.getDate() + " " + MON[d.getMonth()]; };
+const dlong = s => { const d = new Date(s + "T00:00:00"); return d.getDate() + " " + MON[d.getMonth()] + " " + d.getFullYear(); };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+
+/* ---------- tabs, sources and views ---------- */
+const SRC = {}; D.sources.forEach(s => SRC[s.id] = s);
+const srcOf = tab => D.sources.filter(s => s.tab === tab);
+const partSurveys = D.surveys.filter(s => s.group === "Participants");
+const partnerSurveys = D.surveys.filter(s => s.group === "Partners");
+const studySurvey = D.surveys.find(s => s.group === "Study records");
+const MV = [["ga", "By pregnancy week"], ["cal", "By calendar week"], ["hour", "Through the day"], ["dist", "Spread across people"], ["cov", "People sending data"], ["cats", "Categories"]];
+const TABS = [
+  {id: "overview", label: "Overview", c: "--ink"},
+  {id: "daily", label: "Daily summaries", c: "--api"},
+  {id: "intraday", label: "Through the day", c: "--api"},
+  {id: "sleep", label: "Sleep", c: "--api"},
+  {id: "events", label: "Activities and events", c: "--api"},
+  {id: "sdk", label: "SDK raw signals", c: "--sdk"},
+  {sep: 1},
+  {id: "surveys", label: "Participant surveys", c: "--survey"},
+  {id: "study", label: "Study records", c: "--survey"},
+  {id: "partners", label: "Partners", c: "--partner"},
+  {id: "app", label: "App use", c: "--app"},
+  {sep: 1},
+  {id: "about", label: "Definitions", c: "--muted"}];
+const TAB = {}; TABS.forEach(t => t.id && (TAB[t.id] = t));
+
+function sourcesFor(tab) {
+  if (tab === "surveys") return partSurveys.map((s, i) => ({kind: "survey", id: "ps" + i, label: s.label, n: s.rows_show, s}));
+  if (tab === "partners") return partnerSurveys.map((s, i) => ({kind: "survey", id: "pt" + i, label: s.label, n: s.rows_show, s, lab: i === 0 ? "Surveys" : null}))
+    .concat(srcOf("partners").map((s, i) => ({kind: "measure", id: s.id, label: s.label, n: s.people, s, lab: i === 0 ? "Phone data" : null})));
+  if (["daily", "intraday", "sleep", "events", "sdk"].includes(tab)) return srcOf(tab).map(s => ({kind: "measure", id: s.id, label: s.label, n: s.people, s}));
+  return [];
+}
+function viewsFor(tab, src) {
+  if (tab === "overview") return [["board", "All data sources"], ["access", "Folder access"], ["since", "Last data received"]];
+  if (tab === "study") return [["enrol", "Enrolment by month"], ["gaen", "Pregnancy week at enrolment"], ["answers", "Set-up fields"], ["responses", "All survey tables"]];
+  if (tab === "app") return [["names", "Events by type"], ["week", "Over time"], ["hour", "Through the day"], ["perperson", "Events per person"], ["platform", "Platform"]];
+  if (tab === "about") return [["defs", "Definitions and rules"], ["folders", "Folders read"]];
+  if (src && src.kind === "survey") return [["answers", "Answers"], ["scores", "Questionnaire scores"], ["responses", "Responses by time point"]];
+  return MV;
+}
+
+const st = {tab: "overview", src: {}, view: {}, field: {}, item: {}, q: ""};
+try { const s = JSON.parse(localStorage.getItem("gluco-explore") || "null"); if (s && TAB[s.tab]) Object.assign(st, s); } catch (e) {}
+const save = () => { try { localStorage.setItem("gluco-explore", JSON.stringify(st)); } catch (e) {} };
+
+function curSrc() {
+  const list = sourcesFor(st.tab);
+  if (!list.length) return null;
+  let s = list.find(x => x.id === st.src[st.tab]);
+  if (!s) { s = list.find(x => x.n != null) || list[0]; st.src[st.tab] = s.id; }
+  return s;
+}
+function curField(src) {
+  if (!src || src.kind !== "measure") return null;
+  const fs = src.s.fields.filter(f => f.people != null);
+  let f = fs.find(x => x.key === st.field[src.id]) || fs.find(x => x.key === src.s.default) || fs[0];
+  if (f) st.field[src.id] = f.key;
+  return f || null;
+}
+function viewOk(v, src, f) {
+  if (!src || src.kind !== "measure") return true;
+  const s = src.s;
+  if (v === "cats") return s.cats.some(c => c.rows.some(r => r[1] != null));
+  if (v === "cov") return (s.cov_cal || []).some(x => x[1] != null) || (s.cov_ga || []).some(x => x[1] != null);
+  if (!f) return false;
+  if (v === "ga" || v === "cal") return !!f[v] && f[v].some(x => x[2] != null);
+  if (v === "hour") return !!f.hour && f.hour.some(x => x[2] != null);
+  if (v === "dist") return !!f.dist;
+  return true;
+}
+function curView(src, f) {
+  const vs = viewsFor(st.tab, src).filter(([v]) => viewOk(v, src, f));
+  let v = st.view[st.tab + "|" + (src ? src.kind : "")];
+  if (!vs.find(x => x[0] === v)) v = vs.length ? vs[0][0] : null;
+  return v;
+}
+
+/* ---------- chrome: nav, chips, views, cards, picker ---------- */
+function drawNav() {
+  $("nav").innerHTML = "";
+  TABS.forEach(t => {
+    if (t.sep) { const d = document.createElement("div"); d.className = "sep"; $("nav").appendChild(d); return; }
+    const b = document.createElement("button"); b.type = "button";
+    b.innerHTML = '<i style="background:var(' + t.c + ')"></i>' + esc(t.label);
+    b.setAttribute("aria-current", t.id === st.tab ? "true" : "false");
+    b.onclick = () => { st.tab = t.id; render(); };
+    $("nav").appendChild(b);
+  });
+}
+function drawChips(src) {
+  const el = $("chips"); el.innerHTML = "";
+  sourcesFor(st.tab).forEach(s => {
+    if (s.lab) { const l = document.createElement("span"); l.className = "lab"; l.textContent = s.lab; el.appendChild(l); }
+    const b = document.createElement("button"); b.type = "button"; b.className = "chip" + (s.n == null || s.n === 0 ? " dim" : "");
+    b.innerHTML = esc(s.label) + " <small>" + (s.n === 0 ? "0" : cnt(s.n)) + "</small>";
+    b.setAttribute("aria-pressed", src && s.id === src.id ? "true" : "false");
+    b.title = s.kind === "survey" ? "Responses" : "People with data";
+    b.onclick = () => { st.src[st.tab] = s.id; render(); };
+    el.appendChild(b);
+  });
+  el.hidden = !el.children.length;
+}
+function drawViews(src, f, v) {
+  const el = $("views"); el.innerHTML = "";
+  viewsFor(st.tab, src).forEach(([k, lab]) => {
+    const b = document.createElement("button"); b.type = "button"; b.textContent = lab;
+    b.setAttribute("aria-pressed", k === v ? "true" : "false");
+    b.disabled = !viewOk(k, src, f);
+    if (b.disabled) b.title = "Not available for this measure (no data, or fewer than " + MIN + " people)";
+    b.onclick = () => { st.view[st.tab + "|" + (src ? src.kind : "")] = k; render(); };
+    el.appendChild(b);
+  });
+}
+function card(val, lab) { return '<div class="card"><b>' + val + '</b><span>' + lab + '</span></div>'; }
+function med(s, u) { return s && s[1] != null ? fmt(s[1], u) + ' <span style="font-size:11px;color:var(--muted)">(' + fmt(s[2]) + " to " + fmt(s[3]) + ")</span>" : s && s[0] != null ? cnt(s[0]) + " people" : "<5 people"; }
+function drawCards(src, f) {
+  let h = "";
+  const t = st.tab;
+  if (t === "overview") h = card(M.open + " of " + M.folders, "participant folders open") + card(cnt(M.any_api) + pc(M.any_api, M.open), "open folders with Garmin API data") + card(cnt(M.anchor) + pc(M.anchor, M.open), "with pregnancy week known");
+  else if (src && src.kind === "measure") {
+    const s = src.s;
+    h = card(cnt(s.people) + (s.of ? " of " + s.of : ""), s.tab === "partners" ? "partners with this data" : "open folders with this data")
+      + (s.days ? card(med(s.days), "days with data per person, median (25th-75th)") : s.files ? card(med(s.files), "files per person, median (25th-75th)") : "")
+      + (f ? card(med(f.overall, f.unit), esc(f.label.toLowerCase()) + ": person means, median (25th-75th)") : "");
+  } else if (src && src.kind === "survey") {
+    const s = src.s;
+    h = card(cnt(s.rows_show), "responses") + (s.linked != null || s.group === "Participants" ? card(cnt(s.linked), "linked to an open Garmin folder") : "") + card(s.items.length, "questions shown (answered by 5+)");
+  } else if (t === "study" && studySurvey) h = card(cnt(studySurvey.rows_show), "study records") + card(cnt(studySurvey.linked), "linked to an open Garmin folder") + card(studySurvey.items.length, "set-up fields shown");
+  else if (t === "app") h = card(cnt(D.app.events), "app events") + card(cnt(D.app.people), "people with events") + card(med(D.app.per_person), "events per person, median (25th-75th)");
+  $("cards").innerHTML = h; $("cards").hidden = !h;
+}
+function drawPicker(src, v) {
+  const sel = $("field"), box = $("pickbox"), q = $("search");
+  sel.innerHTML = ""; q.hidden = true;
+  let opts = [];
+  if (src && src.kind === "measure") {
+    $("pickh").textContent = "Measure";
+    opts = src.s.fields.map(f => ({v: f.key, t: f.label + (f.unit && f.label.indexOf("(") < 0 ? " (" + f.unit + ")" : ""), dis: f.people == null}));
+    sel.value = st.field[src.id];
+    sel.onchange = () => { st.field[src.id] = sel.value; render(); };
+    if (v === "cov" || v === "cats") { opts.forEach(o => o.off = true); sel.disabled = true; } else sel.disabled = false;
+  } else if ((src && src.kind === "survey" && v === "answers") || (st.tab === "study" && v === "answers")) {
+    const s = src ? src.s : studySurvey;
+    const key = src ? src.id : "study";
+    $("pickh").textContent = "Question"; q.hidden = false; q.value = st.q;
+    const term = st.q.toLowerCase();
+    opts = s.items.filter(it => !term || (it.label + " " + it.col).toLowerCase().includes(term)).map(it => ({v: it.col, t: (it.label || it.col)}));
+    sel.onchange = () => { st.item[key] = sel.value; render(); };
+    q.oninput = () => { st.q = q.value; drawPicker(src, v); };
+  } else if (src && src.kind === "survey" && v === "scores") {
+    $("pickh").textContent = "Questionnaire";
+    opts = src.s.scores.map(x => ({v: x.key, t: x.label}));
+    sel.onchange = () => { st.item[src.id + "|score"] = sel.value; render(); };
+  }
+  if (!(src && src.kind === "measure")) sel.disabled = false;
+  opts.forEach(o => { const e = document.createElement("option"); e.value = o.v; e.textContent = o.t + (o.dis ? "  (under 5 people)" : ""); e.disabled = !!o.dis; sel.appendChild(e); });
+  sel.size = Math.max(4, Math.min(14, opts.length));
+  if (src && src.kind === "measure") sel.value = st.field[src.id];
+  else if (src && src.kind === "survey" && v === "scores") sel.value = st.item[src.id + "|score"] || (opts[0] || {}).v;
+  else if (src || st.tab === "study") { const key = src ? src.id : "study"; sel.value = st.item[key] || ""; }
+  box.hidden = !opts.length;
+}
+
+/* ---------- svg helpers ---------- */
+function el(tag, at, parent, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in at) e.setAttribute(k, at[k]);
+  if (text != null) e.textContent = text;
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function nice(lo, hi, n, whole) {
+  if (hi === lo) { hi = lo + 1; }
+  const span = hi - lo, raw = span / n, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  let step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw);
+  if (whole) step = Math.max(1, Math.round(step) === 2.5 ? 2 : Math.ceil(step));
+  const a = Math.floor(lo / step) * step, b = Math.ceil(hi / step) * step, t = [];
+  for (let x = a; x <= b + step / 2; x += step) t.push(+x.toFixed(10));
+  return t;
+}
+function frame() {
+  const p = $("plot"); p.innerHTML = "";
+  const W = Math.max(320, p.clientWidth), H = Math.max(220, p.clientHeight);
+  const svg = el("svg", {viewBox: "0 0 " + W + " " + H, role: "img"}, p);
+  return {svg, W, H};
+}
+function htmlPane(h) { $("plot").innerHTML = '<div class="html">' + h + "</div>"; }
+function empty(msg) { htmlPane('<p class="def" style="padding-top:30px">' + esc(msg) + "</p>"); }
+const rd = t => { $("readout").innerHTML = t || ""; };
+
+/* line with median and 25th-75th band, people strip below. pts: [x, n, med, p25, p75] */
+function bandChart(pts, o) {
+  const {svg, W, H} = frame();
+  const X = o.xs || (x => x);
+  const xs = pts.map(p => X(p[0]));
+  const L = 58, R = 16, T = 14, strip = Math.min(70, H * .2), B = 34, gap = 16;
+  const mainH = H - T - B - strip - gap;
+  const xmin = o.xmin != null ? o.xmin : Math.min(...xs), xmax = o.xmax != null ? o.xmax : Math.max(...xs);
+  const sx = x => L + (W - L - R) * (x - xmin) / ((xmax - xmin) || 1);
+  const vals = pts.flatMap(p => p[2] != null ? [p[3], p[4], p[2]] : []);
+  let yt = nice(Math.min(...vals, o.zero ? 0 : Infinity), Math.max(...vals), 5);
+  const ylo = yt[0], yhi = yt[yt.length - 1];
+  const sy = y => T + mainH * (1 - (y - ylo) / ((yhi - ylo) || 1));
+  const accent = css(o.color || "--api");
+  // context marks behind the data
+  (o.shade || []).forEach(([a, b, lab]) => {
+    if (b < xmin || a > xmax) return;
+    const x0 = sx(Math.max(a, xmin)), x1 = sx(Math.min(b, xmax));
+    el("rect", {x: x0, y: T, width: Math.max(1, x1 - x0), height: mainH, fill: "var(--win)"}, svg);
+    if (lab) el("text", {x: (x0 + x1) / 2, y: T + 11, "text-anchor": "middle", class: "sup"}, svg, lab);
+  });
+  const g = el("g", {class: "grid"}, svg);
+  yt.forEach(y => { el("line", {x1: L, x2: W - R, y1: sy(y), y2: sy(y)}, g); el("text", {x: L - 6, y: sy(y) + 3.5, "text-anchor": "end", class: "tick"}, svg, fmt(y)); });
+  (o.lines || []).forEach(([x, lab]) => {
+    if (x < xmin || x > xmax) return;
+    el("line", {x1: sx(x), x2: sx(x), y1: T, y2: T + mainH, stroke: "var(--muted)", "stroke-dasharray": "3 3"}, svg);
+    el("text", {x: sx(x) + 4, y: T + mainH - 5, class: "sup"}, svg, lab);
+  });
+  el("text", {x: 12, y: T + mainH / 2, transform: "rotate(-90 12 " + (T + mainH / 2) + ")", "text-anchor": "middle", class: "ttl"}, svg, o.ylab || "");
+  // band + median, split at gaps
+  const segs = []; let cur = [];
+  pts.forEach((p, i) => { if (p[2] != null && (!cur.length || !o.step || X(p[0]) - X(cur[cur.length - 1][0]) <= o.step * 1.01)) cur.push(p); else { if (cur.length) segs.push(cur); cur = p[2] != null ? [p] : []; } });
+  if (cur.length) segs.push(cur);
+  segs.forEach(sg => {
+    const top = sg.map(p => sx(X(p[0])) + "," + sy(p[4])), bot = sg.slice().reverse().map(p => sx(X(p[0])) + "," + sy(p[3]));
+    if (sg.length > 1) el("polygon", {points: top.concat(bot).join(" "), fill: accent, opacity: .17}, svg);
+    el("polyline", {points: sg.map(p => sx(X(p[0])) + "," + sy(p[2])).join(" "), fill: "none", stroke: accent, "stroke-width": 2, "stroke-linejoin": "round"}, svg);
+    if (sg.length === 1) { const p = sg[0]; el("line", {x1: sx(X(p[0])), x2: sx(X(p[0])), y1: sy(p[3]), y2: sy(p[4]), stroke: accent, "stroke-width": 6, opacity: .3}, svg); el("circle", {cx: sx(X(p[0])), cy: sy(p[2]), r: 3, fill: accent}, svg); }
+  });
+  const lastSeg = segs[segs.length - 1];
+  if (lastSeg) { const p = lastSeg[lastSeg.length - 1]; el("circle", {cx: sx(X(p[0])), cy: sy(p[2]), r: 3.5, fill: accent, stroke: "var(--panel)", "stroke-width": 1.5}, svg); }
+  // people strip
+  const sTop = T + mainH + gap, nmax = Math.max(MIN, ...pts.map(p => p[1] || 0));
+  const bw = Math.max(1.5, Math.min(14, (W - L - R) / Math.max(1, pts.length) * .7));
+  el("text", {x: L - 6, y: sTop + 9, "text-anchor": "end", class: "tick"}, svg, cnt(nmax));
+  el("text", {x: L - 6, y: sTop + strip, "text-anchor": "end", class: "tick"}, svg, "0");
+  el("text", {x: 12, y: sTop + strip / 2, transform: "rotate(-90 12 " + (sTop + strip / 2) + ")", "text-anchor": "middle", class: "ttl"}, svg, "People");
+  el("line", {x1: L, x2: W - R, y1: sTop + strip, y2: sTop + strip, stroke: "var(--line)"}, svg);
+  pts.forEach(p => {
+    const x = sx(X(p[0]));
+    if (p[1] == null) { el("rect", {x: x - bw / 2, y: sTop + strip - 2, width: bw, height: 2, fill: "var(--muted)", opacity: .5}, svg); return; }
+    const h = strip * p[1] / nmax;
+    el("rect", {x: x - bw / 2, y: sTop + strip - h, width: bw, height: h, fill: p[2] != null ? accent : "var(--muted)", opacity: p[2] != null ? .45 : .35}, svg);
+  });
+  // x axis
+  (o.xticks || nice(xmin, xmax, 8).filter(x => x >= xmin && x <= xmax).map(x => [x, String(x)])).forEach(([x, lab]) => {
+    el("line", {x1: sx(x), x2: sx(x), y1: sTop + strip, y2: sTop + strip + 4, stroke: "var(--muted)"}, svg);
+    el("text", {x: sx(x), y: sTop + strip + 16, "text-anchor": "middle", class: "tick"}, svg, lab);
+  });
+  el("text", {x: W - R, y: H - 3, "text-anchor": "end", class: "ttl"}, svg, o.xlab || "");
+  // hover
+  const guide = el("line", {y1: T, y2: sTop + strip, stroke: "var(--ink)", opacity: 0}, svg);
+  const hit = el("rect", {x: L, y: T, width: W - L - R, height: sTop + strip - T, class: "hit"}, svg);
+  const say = p => o.say(p);
+  hit.addEventListener("mousemove", ev => {
+    const r = svg.getBoundingClientRect(), mx = (ev.clientX - r.left) * W / r.width;
+    let best = null, bd = 1e9;
+    pts.forEach(p => { const d = Math.abs(sx(X(p[0])) - mx); if (d < bd) { bd = d; best = p; } });
+    if (best) { guide.setAttribute("x1", sx(X(best[0]))); guide.setAttribute("x2", sx(X(best[0]))); guide.setAttribute("opacity", .25); rd(say(best)); }
+  });
+  hit.addEventListener("mouseleave", () => { guide.setAttribute("opacity", 0); rd(o.idle || ""); });
+  rd(o.idle || "");
+}
+function sayBand(xlab, unit) {
+  return p => xlab(p[0]) + " · " + (p[1] == null ? "<5 people" : p[2] == null ? p[1] + " people (median needs " + SUM + "+)" :
+    "median " + fmt(p[2], unit) + " (25th-75th " + fmt(p[3]) + " to " + fmt(p[4]) + ") · " + p[1] + " people");
+}
+
+/* vertical count bars. rows: [label, n, extra text] */
+function vbars(rows, o) {
+  const {svg, W, H} = frame();
+  const L = 54, R = 14, T = 16, B = o.rot ? 54 : 34;
+  const nmax = Math.max(MIN, ...rows.map(r => r[1] || 0));
+  const yt = nice(0, nmax, 5, true), yhi = yt[yt.length - 1];
+  const sy = y => T + (H - T - B) * (1 - y / yhi);
+  const bw = (W - L - R) / rows.length;
+  const g = el("g", {class: "grid"}, svg);
+  yt.forEach(y => { el("line", {x1: L, x2: W - R, y1: sy(y), y2: sy(y)}, g); el("text", {x: L - 6, y: sy(y) + 3.5, "text-anchor": "end", class: "tick"}, svg, y.toLocaleString("en-GB")); });
+  el("text", {x: 12, y: (T + H - B) / 2, transform: "rotate(-90 12 " + (T + H - B) / 2 + ")", "text-anchor": "middle", class: "ttl"}, svg, o.ylab || "");
+  const c = css(o.color || "--api");
+  const every = Math.ceil(rows.length / Math.max(1, Math.floor((W - L - R) / (o.rot ? 22 : 46))));
+  rows.forEach((r, i) => {
+    const x = L + i * bw, w = Math.max(1, bw * .78);
+    const gg = el("g", {}, svg);
+    if (r[1] == null) el("rect", {x: x + (bw - w) / 2, y: sy(0) - 2, width: w, height: 2, fill: "var(--muted)", opacity: .5}, gg);
+    else el("rect", {x: x + (bw - w) / 2, y: sy(r[1]), width: w, height: sy(0) - sy(r[1]), fill: c, rx: 1}, gg);
+    if (o.labels && r[1] != null && bw > 26) el("text", {x: x + bw / 2, y: sy(r[1]) - 4, "text-anchor": "middle", class: "val"}, gg, cnt(r[1]));
+    if (o.labels && r[1] == null && bw > 26) el("text", {x: x + bw / 2, y: sy(0) - 6, "text-anchor": "middle", class: "sup"}, gg, "<5");
+    if (i % every === 0) {
+      if (o.rot) el("text", {x: x + bw / 2, y: H - B + 12, "text-anchor": "end", transform: "rotate(-40 " + (x + bw / 2) + " " + (H - B + 12) + ")", class: "tick"}, svg, r[0]);
+      else el("text", {x: x + bw / 2, y: H - B + 16, "text-anchor": "middle", class: "tick"}, svg, r[0]);
+    }
+    const hit = el("rect", {x, y: T, width: bw, height: H - T - B, class: "hit"}, gg);
+    hit.addEventListener("mouseenter", () => rd((o.xname ? o.xname + " " : "") + r[0] + " · " + cnt(r[1]) + " " + (o.unit || "") + (r[2] ? " · " + r[2] : "")));
+  });
+  el("line", {x1: L, x2: W - R, y1: sy(0), y2: sy(0), stroke: "var(--muted)"}, svg);
+  if (o.xlab) el("text", {x: W - R, y: H - 3, "text-anchor": "end", class: "ttl"}, svg, o.xlab);
+  rd(o.idle || "");
+}
+function histChart(dist, o) {
+  const rows = dist.counts.map((n, i) => [fmt(dist.edges[i]) + (i === dist.counts.length - 1 && dist.open_ends ? "+" : ""), n, (i === 0 && dist.open_ends ? "below " : "") + fmt(dist.edges[i]) + " to " + fmt(dist.edges[i + 1], o.unit)]);
+  vbars(rows, Object.assign({ylab: "People", unit: "people", labels: true, xname: "From"}, o));
+}
+
+/* horizontal bars. rows: {label, n, of, sub, on} */
+function hbars(rows, o) {
+  const {svg, W, H} = frame();
+  const rtxt = r => (r.n === 0 ? "0" : cnt(r.n)) + (r.of && r.n != null ? pc(r.n, r.of) : "") + (r.sub ? "  " + r.sub : "");
+  const T = 10, B = 10, labW = Math.min(W * .42, Math.max(120, Math.max(...rows.map(r => String(r.label).length)) * 6.6 + 12)), R = Math.max(90, Math.max(...rows.map(r => rtxt(r).length)) * 6.8 + 16);
+  const rh = Math.min(30, (H - T - B) / Math.max(1, rows.length));
+  const nmax = Math.max(MIN, ...rows.map(r => o.max || r.n || 0));
+  const c = css(o.color || "--api");
+  rows.forEach((r, i) => {
+    const y = T + i * rh, g = el("g", {class: r.on ? "row" : ""}, svg);
+    el("rect", {x: 0, y, width: W, height: rh, fill: "transparent", class: "rowbg"}, g);
+    el("text", {x: labW - 8, y: y + rh / 2 + 4, "text-anchor": "end", class: "lbl"}, g, String(r.label).length > 60 ? String(r.label).slice(0, 58) + "…" : r.label);
+    const bw = (W - labW - R) * (r.n || 0) / (o.max || nmax);
+    const bh = Math.max(4, Math.min(16, rh * .6));
+    el("rect", {x: labW, y: y + (rh - bh) / 2, width: W - labW - R, height: bh, fill: "var(--soft)", rx: 2}, g);
+    if (r.n != null) el("rect", {x: labW, y: y + (rh - bh) / 2, width: Math.max(r.n ? 1.5 : 0, bw), height: bh, fill: r.c ? css(r.c) : c, rx: 2}, g);
+    el("text", {x: W - R + 8, y: y + rh / 2 + 4, class: r.n == null ? "sup" : "val"}, g, rtxt(r));
+    g.addEventListener("mouseenter", () => rd(r.label + " · " + (r.n === 0 ? "0" : cnt(r.n)) + " " + (o.unit || "") + (r.of && r.n != null ? " of " + r.of + pc(r.n, r.of) : "") + (r.tip ? " · " + r.tip : "")));
+    if (r.on) g.addEventListener("click", r.on);
+  });
+  rd(o.idle || "");
+}
+
+/* ---------- views ---------- */
+const GA_SHADE = [[9, 15.99, "survey 9+0 to 15+6"], [24, 30.99, "survey 24+0 to 30+6"], [33, 40.99, "survey 33+0 to 40+6"]];
+const GA_LINES = [[14, "2nd trimester"], [28, "3rd trimester"]];
+function dateTicks(pts) {
+  const xs = pts.map(p => p[0]), out = []; let last = "";
+  xs.forEach(s => { const d = new Date(s + "T00:00:00"), m = d.getFullYear() + "-" + d.getMonth(); if (m !== last) { last = m; out.push([d.getTime(), d.getDate() + " " + MON[d.getMonth()]]); } });
+  const keep = Math.ceil(out.length / 9);
+  return out.filter((_, i) => i % keep === 0);
+}
+function measureView(src, f, v) {
+  const s = src.s, u = f ? f.unit : "", color = GROUPC[s.group] || "--api";
+  const unitLab = f ? f.label + (u && f.label.indexOf("(") < 0 ? " (" + u + ")" : "") : "";
+  const per = s.tab === "partners" ? "partner" : "person", pers = s.tab === "partners" ? "partners" : "people";
+  if (v === "ga") {
+    $("title").textContent = f.label + " by week of pregnancy";
+    $("note").textContent = "Median of person-week means, shaded 25th to 75th percentile. Weeks with fewer than " + SUM + " people have no line.";
+    bandChart(f.ga, {step: 1, xlab: "Week of pregnancy", ylab: unitLab, color, shade: GA_SHADE, lines: GA_LINES, xmin: Math.min(8, f.ga[0][0]), xmax: Math.max(41, f.ga[f.ga.length - 1][0]),
+      say: sayBand(x => "Week " + x, u)});
+  } else if (v === "cal") {
+    $("title").textContent = f.label + " by calendar week";
+    $("note").textContent = "Median of person-week means, shaded 25th to 75th percentile. The current week is left out (files arrive about 36 h late).";
+    const X = s0 => new Date(s0 + "T00:00:00").getTime();
+    bandChart(f.cal, {xs: X, step: 7 * 864e5, xlab: "Week starting", ylab: unitLab, color, xticks: dateTicks(f.cal), say: sayBand(x => "Week of " + dlong(x), u)});
+  } else if (v === "hour") {
+    $("title").textContent = f.label + " through the day";
+    $("note").textContent = (f.key === "records" ? "Share of each person's records that start in each hour (%)." : "Each person's mean for each clock hour (local time), then the median across people with the 25th to 75th percentile.") + " Night hours shaded.";
+    bandChart(f.hour, {step: 1, xmin: 0, xmax: 23, xlab: "Hour of day", ylab: f.key === "records" ? "% of records" : unitLab, color, shade: [[0, 6, "night"], [23, 23.99, ""]],
+      xticks: [0, 3, 6, 9, 12, 15, 18, 21, 23].map(h => [h, String(h).padStart(2, "0") + ":00"]), say: sayBand(h => String(h).padStart(2, "0") + ":00 to " + String(h).padStart(2, "0") + ":59", f.key === "records" ? "%" : u)});
+  } else if (v === "dist") {
+    $("title").textContent = f.label + ": spread across " + pers;
+    $("note").textContent = "One value per " + per + (s.group === "Garmin SDK" ? "" : ": the mean over all their days") + ". Bars with fewer than " + MIN + " people are not drawn. The end bars also hold values beyond them.";
+    histChart(f.dist, {color, xlab: unitLab, idle: f.overall && f.overall[1] != null ? "Median " + fmt(f.overall[1], u) + " (25th-75th " + fmt(f.overall[2]) + " to " + fmt(f.overall[3]) + ") · " + f.overall[0] + " people" : ""});
+  } else if (v === "cov") {
+    const useGa = st.covga && (s.cov_ga || []).some(x => x[1] != null);
+    $("title").textContent = (s.tab === "partners" ? "Partners" : "People") + " sending " + s.label.toLowerCase() + " data, by " + (useGa ? "week of pregnancy" : "calendar week");
+    $("note").innerHTML = (useGa ? "People with at least one day of data in each week of pregnancy." : "People with at least one day of data in each calendar week. Current week left out.")
+      + ((s.cov_ga || []).some(x => x[1] != null) ? ' <button type="button" class="chip" id="covsw" style="display:inline-flex;margin-left:6px">Show by ' + (useGa ? "calendar week" : "week of pregnancy") + "</button>" : "");
+    const sw = $("covsw"); if (sw) sw.onclick = () => { st.covga = !useGa; render(); };
+    const rows = useGa ? s.cov_ga.map(x => ["" + x[0], x[1]]) : s.cov_cal.map(x => [dshort(x[0]), x[1]]);
+    if (!rows.length) return empty("No dated files for this signal. Run with EXPLORE_SDK=stat to read file dates.");
+    vbars(rows, {color, ylab: s.tab === "partners" ? "Partners" : "People", unit: "people", xname: useGa ? "Week" : "Week of", rot: !useGa && rows.length > 30});
+  } else if (v === "cats") {
+    const c = s.cats.find(c => c.key === st.item[s.id + "|cat"]) || s.cats[0];
+    $("title").textContent = s.label + ": " + c.label.toLowerCase();
+    $("note").innerHTML = "People with at least one record of each kind (bar), and number of records. " + (s.cats.length > 1 ? s.cats.map(x => '<button type="button" class="chip" data-cat="' + esc(x.key) + '" aria-pressed="' + (x === c) + '" style="display:inline-flex;margin-left:4px">' + esc(x.label) + "</button>").join("") : "");
+    document.querySelectorAll("[data-cat]").forEach(b => b.onclick = () => { st.item[s.id + "|cat"] = b.dataset.cat; render(); });
+    hbars(c.rows.slice(0, 14).map(r => ({label: r[0], n: r[1], of: s.people, sub: "· " + cnt(r[2]) + " records", tip: cnt(r[2]) + " records"})), {color, unit: "people"});
+  }
+  const extra = s.folder ? "<p><b>Folder</b> <code>" + esc(s.folder) + "</code></p>" : "";
+  $("about").innerHTML = "<p>" + esc(s.about) + "</p>" + extra + aboutCommon();
+}
+function aboutCommon() {
+  return "<p><b>Rules</b> Counts under " + MIN + " show as &lt;5 and are not drawn. Medians and percentile bands need " + SUM + "+ people. Every person counts once per week (their mean).</p>";
+}
+function surveyAnswers(s, key) {
+  if (!s.items.length) return empty(s.rows ? "No questions answered by " + MIN + " or more people yet." : "No responses yet.");
+  const it = s.items.find(x => x.col === st.item[key]) || s.items[0];
+  st.item[key] = it.col;
+  $("title").textContent = it.label || it.col;
+  $("note").textContent = "Column " + it.col + " · answered by " + cnt(it.n) + (s.rows ? " of " + cnt(s.rows_show) : "") + ". Answers given by fewer than " + MIN + " show as <5.";
+  if (it.kind === "cat") hbars(it.answers.map(a => ({label: a[0], n: a[1], of: it.n})), {color: s.group === "Partners" ? "--partner" : "--survey", unit: "people"});
+  else if (it.dist) histChart(it.dist, {color: s.group === "Partners" ? "--partner" : "--survey", xlab: "Answer", idle: it.overall && it.overall[1] != null ? "Median " + fmt(it.overall[1]) + " (25th-75th " + fmt(it.overall[2]) + " to " + fmt(it.overall[3]) + ")" : ""});
+  else empty("Too few answers to show.");
+  $("about").innerHTML = "<p>Answers to one question, from <b>" + esc(s.group.toLowerCase()) + "</b> " + esc(s.label) + ". Labels come from the data dictionary where it has choices. Free text, IDs, dates, times and contact details are not shown.</p>" + aboutCommon();
+}
+function surveyScores(s) {
+  if (!s.scores.length) return empty("No PHQ or GAD total score columns found in this table.");
+  const sc = s.scores.find(x => x.key === st.item[s.id + "|score"]) || s.scores[0];
+  $("title").textContent = sc.label + ", " + s.label;
+  $("note").textContent = "Severity bands from column " + sc.col + " · " + cnt(sc.n) + " scores.";
+  hbars(sc.bands.map(b => ({label: b[0], n: b[1], of: sc.n})), {color: s.group === "Partners" ? "--partner" : "--survey", unit: "people"});
+  $("about").innerHTML = "<p>Standard severity bands. The score column is found by name or dictionary label (score, total) and checked against the valid range.</p>" + aboutCommon();
+}
+function responsesTable() {
+  $("title").textContent = "Survey tables and responses";
+  $("note").textContent = "Rows in each csv table in Survey/_csv. Linked = matched to an open Garmin folder.";
+  const groups = ["Participants", "Partners", "Study records", "Other"];
+  let h = '<table class="t"><thead><tr><th>Group</th><th>Time point or table</th><th class="num">Rows</th><th class="num">Linked</th><th class="num">Columns</th><th class="num">Questions shown</th></tr></thead><tbody>';
+  groups.forEach(g => D.surveys.filter(s => s.group === g).forEach(s => {
+    h += "<tr><td>" + g + "</td><td>" + esc(s.label) + '</td><td class="num">' + (s.rows == null ? "no access" : s.rows === 0 ? "0" : cnt(s.rows_show)) + '</td><td class="num">' + (s.linked === undefined || s.group === "Partners" ? "" : s.linked == null ? (s.rows ? "<5" : "") : s.linked) + '</td><td class="num">' + (s.cols || "") + '</td><td class="num">' + s.items.length + "</td></tr>";
+  }));
+  htmlPane(h + "</tbody></table>"); rd("");
+  $("about").innerHTML = "<p>Each csv file in <code>Survey/_csv</code>, grouped by its name. The data dictionary lists " + (M.dictionary || "?") + " variables.</p>" + aboutCommon();
+}
+function boardView() {
+  $("title").textContent = "Every data source, people with data";
+  $("note").textContent = "Click a row to open it. Garmin and SDK: of " + M.open + " open participant folders. Partner phone data: of " + cnt(M.partners) + " partner folders. Surveys: responses.";
+  const col = (title, c, rows, of) => '<div class="col" style="--c:var(' + c + ')"><h4>' + title + "<span>" + (of ? "of " + of : "") + "</span></h4>" + rows.map(r =>
+    '<button type="button" data-go="' + r.go + '" title="' + esc(r.label) + '"><span class="nm">' + esc(r.label) + '</span><span class="bar"><i style="width:' + (r.n && r.of ? Math.round(100 * r.n / r.of) : 0) + '%"></i></span><span class="n">' + (r.n === 0 ? "0" : cnt(r.n)) + "</span></button>").join("") + "</div>";
+  const api = D.sources.filter(s => s.group === "Garmin Health API").map(s => ({label: s.label, n: s.people, of: M.open, go: s.tab + "|" + s.id}));
+  const sdk = D.sources.filter(s => s.group === "Garmin SDK").map(s => ({label: s.label, n: s.people, of: M.open, go: "sdk|" + s.id}));
+  const pmax = Math.max(1, ...D.surveys.map(s => s.rows || 0));
+  const surv = partSurveys.map((s, i) => ({label: s.label, n: s.rows_show, of: pmax, go: "surveys|ps" + i}))
+    .concat(studySurvey ? [{label: "Study records", n: studySurvey.rows_show, of: pmax, go: "study|"}] : [])
+    .concat([{label: "App events: people", n: D.app.people, of: M.open, go: "app|"}]);
+  const part = partnerSurveys.map((s, i) => ({label: "Survey " + s.label, n: s.rows_show, of: M.partners || pmax, go: "partners|pt" + i}))
+    .concat(D.sources.filter(s => s.tab === "partners").map(s => ({label: s.label, n: s.people, of: M.partners, go: "partners|" + s.id})));
+  htmlPane('<div class="board">' + col("Garmin Health API", "--api", api, M.open) + col("Garmin SDK raw signals", "--sdk", sdk, M.open) + col("Surveys, records, app", "--survey", surv, "") + col("Partners", "--partner", part, M.partners ? M.partners + " phone" : "") + "</div>");
+  document.querySelectorAll("[data-go]").forEach(b => {
+    b.onclick = () => { const [t, id] = b.dataset.go.split("|"); st.tab = t; if (id) st.src[t] = id; render(); };
+    b.onmouseenter = () => rd(b.title + " · " + b.querySelector(".n").textContent);
+  });
+  rd("");
+  $("about").innerHTML = "<p>One row per data source found in <code>/dataset/GLUCO_CGM</code>. Bars show the share of open folders (Garmin, SDK), of the largest survey table (surveys), or of partner folders (partner phone data).</p>"
+    + "<p><b>Read</b> " + dlong(M.read_date) + ", page built " + esc(M.built) + ".</p>" + aboutCommon();
+}
+function render() {
+  drawNav();
+  const tabc = TAB[st.tab].c;
+  document.documentElement.style.setProperty("--accent", "var(" + (tabc === "--ink" || tabc === "--muted" ? "--api" : tabc) + ")");
+  const src = curSrc(), f = curField(src), v = curView(src, f);
+  drawChips(src); drawViews(src, f, v); drawCards(src, f); drawPicker(src, v);
+  $("note").innerHTML = ""; $("about").innerHTML = "";
+  const t = st.tab;
+  if (t === "overview") {
+    if (v === "board") boardView();
+    else if (v === "access") {
+      $("title").textContent = "Participant folders by access"; $("note").textContent = "Folders under Garmin/. Locked folders cannot be opened from this TRE account.";
+      hbars(D.access.map(r => ({label: r[0], n: r[1], of: M.folders, c: r[0] === "Locked" ? "--muted" : "--api"})), {unit: "folders"});
+      $("about").innerHTML = "<p>API = an <code>api/</code> folder (Garmin Health API). SDK = a <code>garmin/</code> or <code>sdk/</code> folder (raw signals).</p>" + aboutCommon();
+    } else {
+      $("title").textContent = "Days since the last Garmin API data"; $("note").textContent = "Open folders with any API data, by the most recent day with a record of any type, counted to the read date (" + dlong(M.read_date) + ").";
+      vbars(D.since.map(r => [r[0], r[1]]), {labels: true, ylab: "People", unit: "people", xname: "Last data"});
+      $("about").innerHTML = "<p>Files reach the TRE about 36 h after recording, so 0-2 days is up to date. A gap is a fact about the data, not a judgement about the participant.</p>" + aboutCommon();
+    }
+  } else if (["daily", "intraday", "sleep", "events", "sdk"].includes(t) || (t === "partners" && src && src.kind === "measure")) {
+    if (!src) return empty("No data of this kind found.");
+    if (!v || (v !== "cov" && v !== "cats" && !f)) { $("title").textContent = src.s.label; $("about").innerHTML = "<p>" + esc(src.s.about) + "</p>" + aboutCommon(); return empty("Fewer than " + MIN + " people have this data, so nothing is shown."); }
+    measureView(src, f, v);
+  } else if (t === "surveys" || t === "partners") {
+    if (!src) return empty("No survey tables found.");
+    if (v === "answers") surveyAnswers(src.s, src.id); else if (v === "scores") surveyScores(src.s); else responsesTable();
+  } else if (t === "study") {
+    const e = D.enrol;
+    if (v === "enrol") {
+      if (!e) return empty("No enrolment dates found.");
+      $("title").textContent = "Participants enrolled by month"; $("note").textContent = "From " + (e.col || "the creation date") + " in the study records. Months with fewer than " + MIN + " show as <5.";
+      vbars(e.month.map(r => [MON[+r[0].slice(5, 7) - 1] + " " + r[0].slice(2, 4), r[1], "total by then " + cnt(r[2])]), {labels: true, color: "--survey", ylab: "Enrolled", unit: "enrolled", idle: "Total enrolled: " + cnt(e.total)});
+      $("about").innerHTML = "<p>One study record per enrolled participant (enrolment, gestational age, watch set-up).</p>" + aboutCommon();
+    } else if (v === "gaen") {
+      if (!e || !e.ga) return empty("Pregnancy week at enrolment not available (needs the gestation anchor and 5+ people).");
+      $("title").textContent = "Week of pregnancy at enrolment"; $("note").textContent = "Gestational age on the enrolment date, from the gestation anchor (" + (M.anchor_note || "?") + ").";
+      histChart(e.ga, {color: "--survey", xlab: "Week of pregnancy"});
+      $("about").innerHTML = "<p>The anchor is the first survey's gestational age (weeks + days) on its completion date, counted forward or back to the enrolment date.</p>" + aboutCommon();
+    } else if (v === "answers") { if (studySurvey) surveyAnswers(studySurvey, "study"); else empty("No study records table found."); }
+    else responsesTable();
+  } else if (t === "app") {
+    const a = D.app;
+    const about = "<p>Study app events from <code>APP_Analytics</code> (" + a.files + " files). Times in Madrid time. People are counted by the ID in each event; IDs are never shown.</p>" + aboutCommon();
+    if (!a.events) { $("title").textContent = "App use"; $("about").innerHTML = about; return empty("No app events found."); }
+    if (v === "names") { $("title").textContent = "App events by type"; $("note").textContent = "Bar = people with at least one event of the type; right = number of events.";
+      hbars(a.names.slice(0, 16).map(r => ({label: r[0], n: r[2], of: a.people, sub: "· " + cnt(r[1]) + " events", tip: cnt(r[1]) + " events"})), {color: "--app", unit: "people"}); }
+    else if (v === "week") { $("title").textContent = "App events by calendar week"; $("note").textContent = "Current week left out.";
+      vbars(a.week.map(r => [dshort(r[0]), r[1], cnt(r[2]) + " people"]), {color: "--app", ylab: "Events", unit: "events", xname: "Week of", rot: a.week.length > 30}); }
+    else if (v === "hour") { $("title").textContent = "App events through the day"; $("note").textContent = "All events by clock hour (Madrid time).";
+      vbars(a.hour.map(r => [String(r[0]).padStart(2, "0"), r[1]]), {color: "--app", ylab: "Events", unit: "events", xname: "Hour", xlab: "Hour of day"}); }
+    else if (v === "perperson") { $("title").textContent = "App events per person"; if (!a.per_person_dist) return empty("Too few people.");
+      histChart(a.per_person_dist, {color: "--app", xlab: "Events per person"}); }
+    else { $("title").textContent = "People by app platform"; hbars(a.platform.map(r => ({label: r[0], n: r[1], of: a.people})), {color: "--app", unit: "people"}); }
+    $("about").innerHTML = about;
+  } else if (t === "about") {
+    if (v === "defs") {
+      $("title").textContent = "Definitions and rules";
+      htmlPane('<div class="prose"><h4>What this page shows</h4><p>Aggregates of everything readable in <code>/dataset/GLUCO_CGM</code> on ' + dlong(M.read_date) + '. The script only reads from /dataset and writes only to <code>~/spain_figs/explore</code>.</p>'
+        + "<h4>Disclosure rules</h4><ul><li>Counts under " + MIN + " show as &lt;5 and are not drawn.</li><li>Medians and 25th-75th percentile bands need " + SUM + " or more people.</li><li>Across time, each person counts once per week (their mean for that week).</li><li>No IDs, no rows, no per-person dates or values. The script stops if a folder ID would appear in the page.</li></ul>"
+        + "<h4>Time</h4><ul><li>Week of pregnancy: from the gestation anchor, " + esc(M.anchor_note || "not found") + ". Known for " + cnt(M.anchor) + " open folders.</li><li>Trimester lines at 14+0 and 28+0 weeks (standard cut-offs). Survey windows shaded: 9+0 to 15+6, 24+0 to 30+6, 33+0 to 40+6.</li>"
+        + "<li>Files reach the TRE about 36 h after recording: the last 2 days and the current calendar week are left out of time charts.</li><li>Through the day: local clock hour from Garmin's own time offset (SDK and app: Madrid time).</li></ul>"
+        + "<h4>Values</h4><ul><li>Values are as processed by Garmin. Durations are shown in minutes, distances in km, weights in kg.</li><li>Garmin's -1 and -2 (no reading) are left out of hourly values.</li><li>Per day, counts (steps, distance, durations) from many records are summed; readings are averaged.</li><li>SDK values come from " + (M.sdk_sample || 0) + " evenly spaced files per person and signal (EXPLORE_SDK_SAMPLE).</li></ul></div>");
+    } else {
+      $("title").textContent = "Folders read";
+      let h = '<table class="t"><thead><tr><th>Folder under /dataset/GLUCO_CGM</th><th>Access</th></tr></thead><tbody>' + M.root.map(r => "<tr><td>" + esc(r[0]) + "</td><td>" + (r[1] ? "open" : "no access") + "</td></tr>").join("") + "</tbody></table>";
+      h += '<table class="t" style="margin-top:14px"><thead><tr><th>Partner phone data sub-folder</th><th class="num">Person folders</th></tr></thead><tbody>' + M.byod_subs.map(r => "<tr><td>" + esc(r[0]) + (r[0] === M.byod_main ? " (read)" : " (not read)") + '</td><td class="num">' + (r[1] == null ? "<5 or no access" : r[1]) + "</td></tr>").join("") + "</tbody></table>";
+      h += '<p class="def" style="margin-top:12px">Other API folders found, not shown: ' + (M.api_other.length ? M.api_other.map(esc).join(", ") : "none") + ". SDK mode: " + esc(M.sdk_mode) + ". Full read took " + M.read_secs + " s.</p>";
+      htmlPane(h);
+    }
+    $("about").innerHTML = "<p>Built by <code>bloom-eda/spain_explore.py</code>. Rebuild in seconds from the last read with <code>EXPLORE_CACHE=1</code>.</p>";
+    rd("");
+  }
+  save();
+}
+
+/* ---------- start ---------- */
+$("sub").textContent = "Read " + dlong(M.read_date) + " · " + M.open + " open participant folders · aggregates only, counts under " + MIN + " hidden";
+if (M.made_up) $("ban").innerHTML = '<span class="banner">Made-up test data for reviewing the layout. Real figures stay in the TRE.</span>';
+$("prev").onclick = () => step(-1); $("next").onclick = () => step(1);
+function step(d) {
+  const src = curSrc(), f = curField(src), vs = viewsFor(st.tab, src).filter(([v]) => viewOk(v, src, f));
+  const i = vs.findIndex(x => x[0] === curView(src, f));
+  if (!vs.length) return;
+  st.view[st.tab + "|" + (src ? src.kind : "")] = vs[(i + d + vs.length) % vs.length][0]; render();
+}
+function stepSrc(d) {
+  const list = sourcesFor(st.tab); if (!list.length) return;
+  const i = list.findIndex(x => x.id === (curSrc() || {}).id);
+  st.src[st.tab] = list[(i + d + list.length) % list.length].id; render();
+}
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  if (e.key === "ArrowRight") { step(1); e.preventDefault(); } else if (e.key === "ArrowLeft") { step(-1); e.preventDefault(); }
+  else if (e.key === "ArrowDown") { stepSrc(1); e.preventDefault(); } else if (e.key === "ArrowUp") { stepSrc(-1); e.preventDefault(); }
+});
+let rt; new ResizeObserver(() => { clearTimeout(rt); rt = setTimeout(render, 80); }).observe($("plot"));
+if (window.matchMedia) matchMedia("(prefers-color-scheme: dark)").addEventListener("change", render);
+render();
+</script></body></html>
